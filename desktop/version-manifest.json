@@ -1,11 +1,11 @@
 {
-  "version": "1.0.1",
-  "download_url": "https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/v1.0.1/Vira_1.0.1_x64-setup.exe",
-  "sha256": "146f2ffd1830e7d91d8b9ce483ce871f49c7d1fb1ef612284ef96293066448b5",
-  "release_notes": "Vira MangaTranslatorStudio 1.0.1 — clean-brush and inpainting polish: brush marks are analyzed against their own surroundings (no more wrong-color floods), brush strokes draw smoothly with lag-free preview and erase ~8px beyond the line, auto blocks erase with the tight mask, plus opt-in PIN-gated LAN access from phones/tablets, export toasts with one-click download, one-click diagnostics export, RTL toggle fixes, and self-repairing inpaint padding defaults.",
-  "published_at": "2026-11-11T11:28:26Z",
+  "version": "1.0.2",
+  "download_url": "https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/v1.0.2/Vira_1.0.2_x64-setup.exe",
+  "sha256": "7d53efe607abed162388202dabf8c2b626a3c78c8f1fa589f37a26162e60ba5a",
+  "release_notes": "Vira MangaTranslatorStudio 1.0.2 — chapter link import upgrade: browser-like requests fix Asura Scans (403) imports, images hidden in JSON-LD/Astro page data are now found, JS-only readers like MangaPlus are supported through their chapter API, page previews are labeled, and import errors now say exactly what went wrong (refused vs rate-limited vs JavaScript-only vs no images).",
+  "published_at": "2026-12-03T12:51:38Z",
   "minimum_version": "0.0.0",
   "mandatory": false,
-  "file_size": 138846720,
+  "file_size": 138915372,
   "platform": "windows-x64"
 }
