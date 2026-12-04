@@ -206,6 +206,54 @@ def save_webp_zip(
     return output_path
 
 
+def save_clean_zip(
+    entries: list[tuple[int, Image.Image]],
+    output_path: str | Path,
+    image_format: str = "jpg",
+) -> Path:
+    """Save ``(page_number, image)`` pairs as JPG or WebP files in a ZIP.
+
+    Used by the Clean ZIP export: one file per page, named after its real
+    page number (``page_001.jpg`` / ``page_001.webp``), so the archive
+    matches the project's page order. Pages are stored at their native
+    size — no resizing, no chunking for JPG. WebP's codec caps images at
+    16383px per side, so taller pages are split into ``page_001_1.webp``,
+    ``page_001_2.webp``, …
+    """
+    if not entries:
+        raise PDFError("No images to save")
+    fmt = str(image_format).lower()
+    if fmt not in ("jpg", "webp"):
+        raise PDFError(f"Unsupported clean-zip image format: {image_format}")
+
+    output_path = Path(output_path)
+    with zipfile.ZipFile(str(output_path), "w", zipfile.ZIP_DEFLATED) as zf:
+        for page_number, img in entries:
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            if fmt == "jpg":
+                parts = [(f"page_{page_number:03d}.jpg", img)]
+            else:
+                if img.height <= 16383:
+                    parts = [(f"page_{page_number:03d}.webp", img)]
+                else:
+                    parts = [
+                        (f"page_{page_number:03d}_{index}.webp",
+                         img.crop((0, y, img.width, min(y + 8192, img.height))))
+                        for index, y in enumerate(
+                            range(0, img.height, 8192), start=1)
+                    ]
+            for name, part in parts:
+                buf = io.BytesIO()
+                if fmt == "jpg":
+                    part.save(buf, format="JPEG", quality=90, optimize=True)
+                else:
+                    part.save(buf, format="WEBP", quality=85, method=4)
+                zf.writestr(name, buf.getvalue())
+
+    return output_path
+
+
 def concatenate_pages_vertically(images: list[Image.Image]) -> Image.Image:
     """Stack all page images vertically into one tall image.
 

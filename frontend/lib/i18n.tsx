@@ -382,6 +382,12 @@ export const dict = {
   "transfer.duplicate": { en: "A block marker appears more than once.", fa: "یک نشانگر بلوک بیش از یک بار تکرار شده است." },
   "transfer.unknown": { en: "Unknown block or page outside the selected scope. Check the scope or export again after OCR.", fa: "بلوک ناشناخته یا صفحه خارج از محدوده انتخاب‌شده است. محدوده را بررسی کنید یا پس از OCR دوباره خروجی بگیرید." },
   "ws.format": { en: "Format", fa: "قالب" },
+  "ws.cleanZip": { en: "Clean ZIP", fa: "ZIP تمیزشده" },
+  "ws.cleanZipTitle": { en: "Export cleaned pages", fa: "خروجی صفحات تمیزشده" },
+  "ws.cleanZipHint": {
+    en: "Original text erased and inpainted — no translations. Pages you haven't cleaned yet are left out.",
+    fa: "متن اصلی پاک و بازسازی شده — بدون ترجمه. صفحاتی که هنوز پاکسازی نکرده‌اید حذف می‌شوند.",
+  },
   "ws.translateAll": { en: "Translate all", fa: "ترجمه همه" },
   "ws.clean": { en: "Clean", fa: "پاکسازی" },
   "ws.render": { en: "Render text", fa: "رندر متن" },

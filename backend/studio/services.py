@@ -928,6 +928,12 @@ def run_apply(ctx: JobContext) -> dict:
     if not pages:
         raise RuntimeError("No pages extracted yet — run extract first")
 
+    # Clean ZIP: package the already-cleaned pages only. No inpainting, no
+    # rendering, no translations — this path never touches the pipeline below.
+    if "clean_zip" in formats:
+        return _run_clean_zip(ctx, project, pages,
+                              params.get("image_format") or "jpg")
+
     # Build engine blocks from DB
     pages_map: dict[int, list[tuple[str, EngineBlock]]] = {}
     translations: dict[str, str] = {}
@@ -1096,6 +1102,44 @@ def run_apply(ctx: JobContext) -> dict:
     ctx.log(f"Exported {len(rendered_files)} file(s): "
             f"{stats.get('rendered_regions', 0)} regions, {stats.get('elapsed', '')}")
     return {"files": rendered_files, "regions": stats.get("rendered_regions", 0)}
+
+
+def _run_clean_zip(ctx: JobContext, project: Project, pages: list[Page],
+                   image_format: str) -> dict:
+    """Export the cleaned (text-free) pages as a JPG/WebP ZIP.
+
+    Only pages that already have a cleaned image on disk are included —
+    pages the user hasn't cleaned yet are skipped, and a project with no
+    cleaned pages at all fails with a clear message.
+    """
+    from comic_translator.pdf import save_clean_zip
+
+    clean_dir = _project_media(project) / "cleaned"
+    entries: list[tuple[int, Image.Image]] = []
+    for p in pages:
+        path = clean_dir / f"page-{p.page_number}.jpg"
+        if not path.exists():
+            continue
+        with Image.open(path) as im:
+            entries.append((p.page_number, im.copy()))
+    if not entries:
+        raise RuntimeError("No cleaned pages yet — run Clean first")
+
+    ctx.progress(0.4, "Packaging cleaned pages")
+    outputs_dir = _project_media(project) / "outputs"
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = re.sub(r"[^\w\-]+", "_", project.name).strip("_") or "output"
+    zip_path = outputs_dir / f"{safe_name}_clean.zip"
+    save_clean_zip(entries, str(zip_path), image_format)
+
+    project.status = Project.Status.DONE
+    project.save(update_fields=["status"])
+    ctx.log(f"Exported {len(entries)} cleaned page(s) as {image_format.upper()}")
+    return {
+        "files": [{"name": zip_path.name,
+                   "url": f"/media/projects/{project.id}/outputs/{zip_path.name}"}],
+        "regions": 0,
+    }
 
 
 # ── Clean (inpaint only) & Render (text only) ───────────────────────────────

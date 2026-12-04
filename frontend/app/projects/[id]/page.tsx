@@ -51,6 +51,7 @@ const TRANSLATE_PROVIDERS = [
   { value: "gemini", label: "Gemini" },
   { value: "custom", label: "Custom" },
 ] as const;
+type ExportFormat = "pdf" | "zip" | "psd" | "clean_zip";
 const EXPORT_FORMATS = [
   { value: "pdf", label: "PDF" },
   { value: "zip", label: "ZIP" },
@@ -108,7 +109,8 @@ export default function WorkspacePage() {
   const [view, setView] = useState<"original" | "cleaned" | "rendered">("original");
   const [ocrVersion, setOcrVersion] = useState<string>("PP-OCRv6");
   const [providerName, setProviderName] = useState<string>("openrouter");
-  const [exportFormat, setExportFormat] = useState<"pdf" | "zip" | "psd">("pdf");
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("pdf");
+  const [cleanZipOpen, setCleanZipOpen] = useState(false);
   const patchTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const pendingPatches = useRef<Record<string, Partial<TextBlock>>>({});
   const lastSaveFailAt = useRef(0);
@@ -1200,9 +1202,13 @@ export default function WorkspacePage() {
         : t("ws.render");
   const exportTitle = running
     ? t("ws.jobRunning")
-    : !renderDone
-      ? t("ws.needRender")
-      : t("ws.export");
+    : exportFormat === "clean_zip"
+      ? !cleanDone
+        ? t("ws.needClean")
+        : t("ws.cleanZip")
+      : !renderDone
+        ? t("ws.needRender")
+        : t("ws.export");
 
   return (
     <main className="flex min-h-screen flex-col bg-base p-3 [--radius-btn:6px] lg:h-dvh lg:min-h-0 lg:overflow-hidden lg:p-4">
@@ -1234,17 +1240,24 @@ export default function WorkspacePage() {
             label={t("ws.export")}
             menuLabel={t("ws.format")}
             variant="primary"
-            disabled={running || !renderDone}
+            disabled={running || (exportFormat === "clean_zip" ? !cleanDone : !renderDone)}
+            menuDisabled={running}
             title={exportTitle}
-            options={EXPORT_FORMATS}
+            options={[...EXPORT_FORMATS, { value: "clean_zip", label: t("ws.cleanZip") }]}
             value={exportFormat}
-            onValueChange={(v) => setExportFormat(v as "pdf" | "zip" | "psd")}
-            onClick={() =>
+            onValueChange={(v) => setExportFormat(v as ExportFormat)}
+            onClick={() => {
+              // Clean ZIP asks for the image format first; the other
+              // formats export immediately as before.
+              if (exportFormat === "clean_zip") {
+                setCleanZipOpen(true);
+                return;
+              }
               void startAction(`/api/projects/${id}/apply/`, {
                 chapter_id: project.chapter_id,
                 formats: [exportFormat],
-              })
-            }
+              });
+            }}
           />
         </div>
       </header>
@@ -1809,6 +1822,45 @@ export default function WorkspacePage() {
           </button>
         </div>
       </Modal>}
+
+      {cleanZipOpen && (
+        <Modal title={t("ws.cleanZipTitle")} onClose={() => setCleanZipOpen(false)}>
+          <p className="text-sm text-muted" dir="auto">
+            {t("ws.cleanZipHint")}
+          </p>
+          <div className="mt-5 flex justify-end gap-2">
+            <button className="btn btn-ghost" onClick={() => setCleanZipOpen(false)}>
+              {t("pages.cancel")}
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                setCleanZipOpen(false);
+                void startAction(`/api/projects/${id}/apply/`, {
+                  chapter_id: project.chapter_id,
+                  formats: ["clean_zip"],
+                  image_format: "jpg",
+                });
+              }}
+            >
+              JPG
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                setCleanZipOpen(false);
+                void startAction(`/api/projects/${id}/apply/`, {
+                  chapter_id: project.chapter_id,
+                  formats: ["clean_zip"],
+                  image_format: "webp",
+                });
+              }}
+            >
+              WEBP
+            </button>
+          </div>
+        </Modal>
+      )}
 
       {transferOpen && (
         <Modal title={t("transfer.title")} onClose={() => setTransferOpen(false)} wide>

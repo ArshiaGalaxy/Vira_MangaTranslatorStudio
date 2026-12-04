@@ -91,6 +91,7 @@ export function SplitButton({
   onValueChange,
   variant = "ghost",
   disabled = false,
+  menuDisabled,
   menuLabel,
   title,
 }: {
@@ -102,6 +103,9 @@ export function SplitButton({
   onValueChange: (v: string) => void;
   variant?: "primary" | "ghost";
   disabled?: boolean;
+  /** Chevron zone gate; defaults to `disabled`. Lets the menu stay open for
+   *  switching formats while the main action itself is blocked. */
+  menuDisabled?: boolean;
   /** Accessible name for the chevron/menu zone (e.g. "OCR engine"). */
   menuLabel?: string;
   title?: string;
@@ -143,7 +147,7 @@ export function SplitButton({
         </button>
         <button
           onClick={() => setOpen((o) => !o)}
-          disabled={disabled}
+          disabled={menuDisabled ?? disabled}
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-label={menuLabel}

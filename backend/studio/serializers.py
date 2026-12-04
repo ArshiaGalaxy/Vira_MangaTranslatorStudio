@@ -416,6 +416,10 @@ class TranslateParamsSerializer(serializers.Serializer):
 class ApplyParamsSerializer(serializers.Serializer):
     chapter_id = serializers.CharField(required=False, allow_blank=True, default="")
     formats = serializers.ListField(
-        child=serializers.ChoiceField(choices=["pdf", "zip", "psd"]),
+        child=serializers.ChoiceField(choices=["pdf", "zip", "psd", "clean_zip"]),
         required=False,
+    )
+    # Image encoding for the clean_zip export (ignored by the other formats).
+    image_format = serializers.ChoiceField(
+        choices=["jpg", "webp"], required=False, default="jpg"
     )
