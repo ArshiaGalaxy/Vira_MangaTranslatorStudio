@@ -107,25 +107,25 @@ fn marker_current(marker: &Path, expect_subdir: &str) -> bool {
 /// Install core Python dependencies offline from bundled wheels into the
 /// user-local site-packages. Skipped entirely when the marker exists and the
 /// directory is populated — a working environment is never recreated.
+/// The interpreter `._pth` is re-asserted on every run regardless (see
+/// [`ensure_python_env_with`]).
 pub fn ensure_python_env(state: &SharedState, roots: &Roots) -> Result<(), String> {
+    ensure_python_env_with(roots, &|ev| state.emit(ev))
+}
+
+/// Core of [`ensure_python_env`] with the emitter injected so the
+/// marker/patch ordering is testable without a Tauri `AppHandle`.
+fn ensure_python_env_with(roots: &Roots, emit: &dyn Fn(&Event)) -> Result<(), String> {
     let sp = &roots.site_packages;
     std::fs::create_dir_all(sp).map_err(|e| format!("cannot create {}: {e}", sp.display()))?;
 
-    let marker = sp.join(MARKER_CORE);
-    // Marker records which backend dir expectation it was prepared for.
-    let prepared_for = backend_dir(roots).display().to_string();
-    if marker_current(&marker, &prepared_for) {
-        state.emit(&Event::new(Stage::PythonEnv, "Python environment already prepared — reusing"));
-        return Ok(());
-    }
-
     let py = python_exe(roots).ok_or("python runtime missing")?;
-    let wheels = wheels_dir(roots);
-    if !wheels.is_dir() {
-        return Err(format!("Bundled wheels directory missing: {}", wheels.display()));
-    }
-
     // Make pip + site-packages importable for the embedded interpreter.
+    // Runs *before* the marker check on purpose: a reinstall restores the
+    // pristine `python310._pth` (no `Lib\site-packages`) while the marker
+    // still says "prepared", and Install AI runs `python -m pip` before
+    // Start ever reaches services.rs — otherwise pip dies with
+    // "No module named pip" on every launch after an update.
     crate::paths::patch_python_pth(
         py.parent().unwrap_or_else(|| roots.payload.as_path()),
         &roots.site_packages,
@@ -133,7 +133,20 @@ pub fn ensure_python_env(state: &SharedState, roots: &Roots) -> Result<(), Strin
     )
     .map_err(|e| format!("cannot patch python runtime paths: {e}"))?;
 
-    state.emit(&Event::new(Stage::PythonEnv, "Preparing Python environment (first run only)"));
+    let marker = sp.join(MARKER_CORE);
+    // Marker records which backend dir expectation it was prepared for.
+    let prepared_for = backend_dir(roots).display().to_string();
+    if marker_current(&marker, &prepared_for) {
+        emit(&Event::new(Stage::PythonEnv, "Python environment already prepared — reusing"));
+        return Ok(());
+    }
+
+    let wheels = wheels_dir(roots);
+    if !wheels.is_dir() {
+        return Err(format!("Bundled wheels directory missing: {}", wheels.display()));
+    }
+
+    emit(&Event::new(Stage::PythonEnv, "Preparing Python environment (first run only)"));
 
     // 1) Bootstrap pip from the bundled get-pip.py + wheels (no network).
     let getpip = roots.payload.join("get-pip.py");
@@ -190,7 +203,7 @@ pub fn ensure_python_env(state: &SharedState, roots: &Roots) -> Result<(), Strin
     }
     std::fs::write(&marker, &prepared_for).map_err(|e| format!("cannot write marker: {e}"))?;
     append_log_line("core python env installed offline from bundled wheels");
-    state.emit(&Event::new(Stage::PythonEnv, "Python environment ready"));
+    emit(&Event::new(Stage::PythonEnv, "Python environment ready"));
     Ok(())
 }
 
@@ -379,5 +392,45 @@ mod tests {
         assert!(!ai_installed_in(&sp, &payload, &models));
         fs::write(models.join("model-b.onnx"), b"onnx-bytes").unwrap();
         assert!(ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn current_marker_still_repatches_pth() {
+        // A reinstall restores the pristine python310._pth (only
+        // python310.zip + "."), while the core marker still reads
+        // "prepared". Install AI runs `python -m pip` before Start ever
+        // reaches services.rs, so ensure_python_env must re-assert the
+        // ._pth even when it short-circuits on the marker — otherwise
+        // every pip call dies with "No module named pip".
+        let root = tmp("pth-repatch");
+        let payload = root.join("payload");
+        let py_dir = payload.join("runtimes").join("python");
+        fs::create_dir_all(&py_dir).unwrap();
+        fs::write(py_dir.join("python.exe"), b"stub").unwrap();
+        // Exactly what the shipped payload contains (see build-app.ps1).
+        fs::write(py_dir.join("python310._pth"), "python310.zip\n.\n#import site\n").unwrap();
+        fs::create_dir_all(payload.join("backend")).unwrap();
+
+        let sp = root.join("site-packages");
+        fs::create_dir_all(&sp).unwrap();
+        let prepared_for = payload.join("backend").display().to_string();
+        fs::write(sp.join(MARKER_CORE), &prepared_for).unwrap();
+
+        let roots = Roots {
+            payload,
+            data: root.join("data"),
+            vira_home: root.join("home"),
+            logs: root.join("logs"),
+            site_packages: sp,
+        };
+
+        ensure_python_env_with(&roots, &|_ev| {}).expect("marker path must succeed");
+
+        let pth = fs::read_to_string(root.join("payload/runtimes/python/python310._pth")).unwrap();
+        assert!(
+            pth.contains("Lib\\site-packages"),
+            "python310._pth must list Lib\\site-packages even when the marker is current, got:\n{pth}"
+        );
+        assert!(pth.contains("import site"), "_pth must enable site, got:\n{pth}");
     }
 }
