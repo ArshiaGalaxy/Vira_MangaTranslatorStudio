@@ -21,6 +21,7 @@
       <p class="sub">Manga Translator Studio</p>
       <div class="brand-foot">
         <p>Everything runs locally on this computer.</p>
+        <p class="version" id="app-version">Vira</p>
         <button id="open-logs" class="linklike" type="button">Open logs folder</button>
         <p class="credit">
           Created by <strong>Arshia</strong> ·
@@ -31,6 +32,32 @@
     </aside>
 
     <main class="panel">
+      <!-- New-version banner: appears only when the release check finds
+           something newer than the running build. -->
+      <section class="update-banner hidden" id="update-banner" aria-live="polite">
+        <div class="upd-head">
+          <span class="upd-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+                 stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>
+            </svg>
+          </span>
+          <div class="upd-copy">
+            <strong id="upd-title">A new version of Vira is available</strong>
+            <p id="upd-sub">Checking for updates…</p>
+          </div>
+          <div class="upd-actions">
+            <button id="upd-primary" class="btn primary sm" type="button">Update now</button>
+            <button id="upd-page" class="btn ghost sm" type="button">Open page</button>
+            <button id="upd-later" class="btn ghost sm" type="button">Later</button>
+          </div>
+        </div>
+        <div class="upd-bar hidden" id="upd-bar-wrap">
+          <div class="progress-shell"><div class="progress" id="upd-bar"></div></div>
+          <p class="upd-stats" id="upd-stats"></p>
+        </div>
+      </section>
+
       <div class="panel-head">
         <h2 id="stage-title">Starting Vira</h2>
         <div class="progress-shell" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="progress-shell">
@@ -48,6 +75,25 @@
         <li data-stage="ready"><span class="dot"></span>Ready to start</li>
       </ul>
 
+      <!-- Shown INSTEAD of the checklist while "Install AI" runs: three
+           phase chips, byte/file rows and a plain-language comment. -->
+      <section class="ai-panel hidden" id="ai-panel">
+        <ol class="ai-steps" id="ai-steps">
+          <li data-step="1"><span class="ai-num">1</span><span>Check packages</span></li>
+          <li data-step="2"><span class="ai-num">2</span><span>Download</span></li>
+          <li data-step="3"><span class="ai-num">3</span><span>Install</span></li>
+        </ol>
+        <p class="ai-stats hidden" id="ai-stats"></p>
+        <div class="ai-file hidden" id="ai-file">
+          <div class="ai-file-head">
+            <span id="ai-file-name"></span>
+            <span id="ai-file-pct"></span>
+          </div>
+          <div class="progress-shell thin"><div class="progress" id="ai-file-bar"></div></div>
+        </div>
+        <p class="ai-comment" id="ai-comment"></p>
+      </section>
+
       <div class="error-box hidden" id="error-box">
         <strong id="error-title">Something went wrong</strong>
         <pre id="error-detail"></pre>
@@ -60,7 +106,18 @@
       <div class="ai-card">
         <div class="ai-text">
           <strong>AI recognition &amp; inpainting <span id="ai-badge" class="badge">checking…</span></strong>
-          <p>Optional. Uses the network the first time (about 400 MB). Core Vira works fine without it.</p>
+          <p id="ai-desc">
+            Optional — a one-time download of <b>about 553 MB</b>. Core Vira works fine without it.
+          </p>
+          <details class="ai-breakdown">
+            <summary>What is in those 553 MB</summary>
+            <ul>
+              <li><span>Python packages (paddlepaddle, onnxruntime, …)</span><b>300 MB</b></li>
+              <li><span>LaMa inpainting model</span><b>198 MB</b></li>
+              <li><span>Glyph text-mask model</span><b>55 MB</b></li>
+            </ul>
+            <p class="ai-note">Already-downloaded files are verified once and never fetched again.</p>
+          </details>
         </div>
         <button id="install-ai" class="btn secondary" type="button" disabled>Install AI</button>
       </div>

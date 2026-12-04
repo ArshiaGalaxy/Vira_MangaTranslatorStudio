@@ -34,6 +34,69 @@ pub enum AiState {
     Installed,
 }
 
+/// Where the "Install AI" pipeline is, for the launcher's step chips.
+///
+/// The three steps are what a user can act on: we resolve what to fetch,
+/// we move the bytes, we unpack them locally. Byte counts are only known
+/// during phase 0 (ai_fetch probes every size up front), so `total == 0`
+/// means "unknown — show the file/message instead of a byte bar".
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct AiProgress {
+    /// Active step, 1..=3. 0 = not started.
+    pub step: u8,
+    /// Bytes downloaded so far, including files already on disk.
+    pub done: u64,
+    /// Total bytes for the whole install (0 = unknown).
+    pub total: u64,
+    /// Files finished, and how many there are in total (0 = unknown).
+    pub files_done: u32,
+    pub files_total: u32,
+    /// Files that were already present and verified — never re-fetched.
+    pub saved: u32,
+    /// Files that passed their SHA-256 check during this run.
+    pub verified: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_done: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_total: Option<u64>,
+    /// Plain-language explanation of what is happening right now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Lifecycle of the "new version available" banner on the start screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    Available,
+    Downloading,
+    Ready,
+    Failed,
+}
+
+/// A discovered (and optionally downloaded) release update.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UpdateInfo {
+    /// Tag without the leading `v`, e.g. `1.0.3`.
+    pub version: String,
+    /// Short release notes (first paragraph of the release body).
+    pub notes: String,
+    /// Direct URL of the Windows x64 installer asset.
+    pub url: String,
+    /// Release page, used by the "Open page" fallback button.
+    pub page: String,
+    /// Installer size in bytes (0 when GitHub did not report one).
+    pub size: u64,
+    pub state: UpdateState,
+    pub pct: u8,
+    pub done: u64,
+    pub total: u64,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Event {
     pub stage: Stage,
@@ -44,11 +107,23 @@ pub struct Event {
     pub progress: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateInfo>,
 }
 
 impl Event {
     pub fn new(stage: Stage, message: impl Into<String>) -> Self {
-        Self { stage, message: message.into(), detail: None, progress: None, error: None }
+        Self {
+            stage,
+            message: message.into(),
+            detail: None,
+            progress: None,
+            error: None,
+            ai: None,
+            update: None,
+        }
     }
     pub fn detail(mut self, d: impl Into<String>) -> Self {
         self.detail = Some(d.into());
@@ -60,6 +135,14 @@ impl Event {
     }
     pub fn error(mut self, e: bool) -> Self {
         self.error = Some(e);
+        self
+    }
+    pub fn ai(mut self, a: AiProgress) -> Self {
+        self.ai = Some(a);
+        self
+    }
+    pub fn update(mut self, u: UpdateInfo) -> Self {
+        self.update = Some(u);
         self
     }
 }
@@ -76,6 +159,11 @@ pub struct Snapshot {
     pub ai_state: AiState,
     pub backend_port: Option<u16>,
     pub frontend_port: Option<u16>,
+    /// Set once the background release check has answered (None = still
+    /// checking, or the check failed — a failed check is silent by design).
+    pub update: Option<UpdateInfo>,
+    /// Running build version, shown in the sidebar and the banner copy.
+    pub version: String,
 }
 
 pub struct SharedState {
@@ -92,6 +180,10 @@ pub struct SharedState {
     pub site_packages: Mutex<Option<std::path::PathBuf>>,
     pub secret_key: Mutex<String>,
     pub ai_state: Mutex<AiState>,
+    /// Live "Install AI" progress for the launcher's step chips.
+    pub ai_progress: Mutex<Option<AiProgress>>,
+    /// Release-update banner state (see `update::check_async`).
+    pub update: Mutex<Option<UpdateInfo>>,
     pub backend_port: AtomicU32,
     pub frontend_port: AtomicU32,
     /// Job object handle for all spawned children (Windows).
@@ -118,6 +210,8 @@ impl SharedState {
             site_packages: Mutex::new(None),
             secret_key: Mutex::new(String::new()),
             ai_state: Mutex::new(AiState::Unknown),
+            ai_progress: Mutex::new(None),
+            update: Mutex::new(None),
             backend_port: AtomicU32::new(0),
             frontend_port: AtomicU32::new(0),
             job_handle: AtomicUsize::new(0),
@@ -147,6 +241,8 @@ impl SharedState {
             ai_state: *guard.ai_state.lock().unwrap(),
             backend_port: { let p = guard.backend_port.load(Ordering::SeqCst); if p == 0 { None } else { Some(p as u16) } },
             frontend_port: { let p = guard.frontend_port.load(Ordering::SeqCst); if p == 0 { None } else { Some(p as u16) } },
+            update: guard.update.lock().unwrap().clone(),
+            version: guard.app.package_info().version.to_string(),
         };
         snap
     }
@@ -160,8 +256,23 @@ impl SharedState {
         if ev.stage == Stage::Ready {
             self.ready.store(true, Ordering::SeqCst);
         }
+        self.dispatch(ev.clone());
+    }
+
+    /// Push update-banner state WITHOUT touching the bootstrap stage.
+    ///
+    /// The release check runs alongside setup; folding its events into
+    /// `stage`/`stage_message` would overwrite "Ready" (or whatever the
+    /// launcher is showing) with update chatter.
+    pub fn emit_update(&self, info: UpdateInfo) {
+        let stage = *self.stage.lock().unwrap();
+        let message = self.stage_message.lock().unwrap().clone();
+        *self.update.lock().unwrap() = Some(info.clone());
+        self.dispatch(Event::new(stage, message).update(info));
+    }
+
+    fn dispatch(&self, payload: Event) {
         let app = self.app.clone();
-        let payload = ev.clone();
         // Emit from a short-lived task; emit itself is cheap and thread-safe.
         std::thread::spawn(move || {
             use tauri::Emitter;

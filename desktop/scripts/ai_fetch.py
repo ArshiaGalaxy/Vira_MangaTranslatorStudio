@@ -12,14 +12,18 @@ Stdlib only — must run on the bundled embeddable Python (no pip packages).
 stdout protocol (one record per line, ``|``-separated):
   VIRA_FETCH|1
   PROXY|<url or none>
-  TOTAL|<pending>|<already_ok>|<bytes_total>
+  TOTAL|<pending>|<already_ok>|<bytes_total>|<ok_bytes>
   PKG|<i>|<n>|<filename>
   RETRY|<filename>|<attempt>|<max>|<delay_s>|<reason>
-  PROGRESS|<pct>|<i>|<n>|<filename>|<got>|<size>
+  PROGRESS|<pct>|<i>|<n>|<filename>|<got>|<size>|<done>
   FILE_DONE|<i>|<n>|<filename>|<bytes>
   WARN|<package>|<reason>
   ALL_DONE|<n_ok>|<bytes>
   ERR|<kind>|<subject>|<message>          kinds: network | verify | setup
+
+``pct`` and ``done`` are install-wide (they include the bytes already on
+disk), while ``got``/``size`` describe only the file in flight — the
+launcher needs both to render "X MB of Y MB" plus a per-file bar.
 
 Exit codes: 0 = success, 2 = ERR emitted, 3 = usage/internal error.
 """
@@ -355,7 +359,8 @@ class Progress:
         else:
             frac = (self.idx - 1) + (got / file_total if file_total else 0)
             pct = int(min(99, 100 * frac / max(1, self.n)))
-        out("PROGRESS", pct, self.idx, self.n, filename, got, file_total)
+        out("PROGRESS", pct, self.idx, self.n, filename, got, file_total,
+            done)
 
 
 def fetch_one(item, dest_dir, prog, total_box):
@@ -566,7 +571,8 @@ def main():
         total_bytes += it["size"]
     total_box = [total_bytes]
 
-    out("TOTAL", len(pending), len(items) - len(pending), total_bytes)
+    out("TOTAL", len(pending), len(items) - len(pending), total_bytes,
+        ok_bytes)
 
     done_bytes = ok_bytes
     n = len(pending)

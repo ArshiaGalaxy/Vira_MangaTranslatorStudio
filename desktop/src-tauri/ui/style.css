@@ -255,3 +255,173 @@ body {
 .note { color: var(--muted); font-size: 12.5px; margin: 0; }
 
 .hidden { display: none !important; }
+
+/* ── Sidebar version label ─────────────────────────────────────────────── */
+.version {
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin: 0 0 12px;
+}
+
+/* ── New-version banner (start screen) ─────────────────────────────────── */
+.update-banner {
+  background: linear-gradient(135deg, rgba(74, 107, 232, 0.16), rgba(147, 167, 255, 0.06));
+  border: 1px solid rgba(111, 143, 255, 0.42);
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 0 0 auto;
+}
+
+.upd-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.upd-icon {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: rgba(147, 167, 255, 0.18);
+  color: var(--accent2);
+  display: grid;
+  place-items: center;
+}
+
+.upd-copy { flex: 1 1 200px; min-width: 0; }
+.upd-copy strong { display: block; font-size: 14.5px; font-weight: 700; }
+.upd-copy p { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+
+.upd-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+
+.upd-bar { display: flex; flex-direction: column; gap: 7px; }
+.upd-stats {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Small buttons for the banner (keeps three of them on one row). */
+.btn.sm { padding: 8px 14px; font-size: 12.5px; border-radius: 9px; }
+.btn.primary.sm { min-width: 0; }
+
+/* ── "Install AI" detail panel ─────────────────────────────────────────── */
+.ai-panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.ai-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  padding: 5px 13px 5px 5px;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.ai-num {
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--surface3);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+
+.ai-steps li.active {
+  color: var(--text);
+  border-color: rgba(255, 209, 102, 0.5);
+  background: rgba(255, 209, 102, 0.1);
+}
+.ai-steps li.active .ai-num { background: var(--amber); color: #2a2109; }
+
+.ai-steps li.done {
+  color: var(--green);
+  border-color: rgba(67, 199, 139, 0.35);
+  background: rgba(67, 199, 139, 0.1);
+}
+.ai-steps li.done .ai-num { background: var(--green); color: #06281a; }
+
+.ai-stats {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-file { display: flex; flex-direction: column; gap: 6px; }
+
+.ai-file-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ai-file-head span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress-shell.thin { height: 5px; }
+
+.ai-comment {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+  border-left: 2px solid var(--accent);
+  padding-left: 11px;
+}
+
+/* ── AI size breakdown (answers "what am I downloading?") ──────────────── */
+.ai-breakdown { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.ai-breakdown summary { cursor: pointer; color: var(--accent2); }
+.ai-breakdown summary::-webkit-details-marker { display: none; }
+.ai-breakdown ul {
+  list-style: none;
+  margin: 9px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+.ai-breakdown li { display: flex; justify-content: space-between; gap: 14px; }
+.ai-breakdown li b {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ai-note { margin: 9px 0 0; color: var(--faint); font-size: 11.5px; }

@@ -19,7 +19,7 @@
 use crate::paths::{append_log_line, vira_home_dir};
 use crate::proc;
 use crate::runtime::MARKER_AI;
-use crate::state::{AiState, Event, SharedState, Stage};
+use crate::state::{AiProgress, AiState, Event, SharedState, Stage};
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -71,8 +71,20 @@ fn run_install(app: &AppHandle) -> Result<(), Fail> {
         *guard.stage.lock().unwrap() = Stage::AiInstall;
         *guard.stage_message.lock().unwrap() = "Installing AI libraries…".into();
         *guard.ai_state.lock().unwrap() = AiState::Installing;
+        // Step 1 of the launcher's AI panel: we are still resolving what
+        // to fetch, so there are no byte counts to show yet.
+        let begin = AiProgress {
+            step: 1,
+            comment: Some(
+                "Resolving the package list and measuring download sizes.".into(),
+            ),
+            ..Default::default()
+        };
+        *guard.ai_progress.lock().unwrap() = Some(begin.clone());
         guard.emit(
-            &Event::new(Stage::AiInstall, "Checking the AI package list…").progress(2),
+            &Event::new(Stage::AiInstall, "Checking the AI package list…")
+                .progress(2)
+                .ai(begin),
         );
     }
 
@@ -167,7 +179,26 @@ fn run_install(app: &AppHandle) -> Result<(), Fail> {
         .map_err(|e| ("Installation setup problem".into(), format!("Cannot write marker: {e}")))?;
     let guard = state.lock().unwrap();
     *guard.ai_state.lock().unwrap() = AiState::Installed;
-    guard.emit(&Event::new(Stage::AiInstall, "AI libraries installed").progress(100));
+    // `guard` already owns the state lock, so update the panel payload in
+    // place rather than going through `ai_update` (which would re-lock it).
+    let finished = {
+        let mut slot = guard.ai_progress.lock().unwrap();
+        if let Some(a) = slot.as_mut() {
+            a.step = 3;
+            if a.total > 0 {
+                a.done = a.total;
+            }
+            clear_file(a);
+            a.comment =
+                Some("AI libraries installed — recognition and inpainting are ready.".into());
+        }
+        slot.clone()
+    };
+    let mut ev = Event::new(Stage::AiInstall, "AI libraries installed").progress(100);
+    if let Some(a) = finished {
+        ev = ev.ai(a);
+    }
+    guard.emit(&ev);
     Ok(())
 }
 
@@ -214,6 +245,46 @@ fn resolve_proxy(
     Ok(Some((val.to_string(), bypass)))
 }
 
+// ── AI panel progress (step chips, byte/file bars, comment line) ────────────
+
+/// Mutate the shared AI progress (no-op when no install is running, so a
+/// stray record can never invent numbers the UI would render).
+fn ai_update(app: &AppHandle, f: impl FnOnce(&mut AiProgress)) {
+    let state = app.state::<Mutex<SharedState>>();
+    let guard = state.lock().unwrap();
+    let mut slot = guard.ai_progress.lock().unwrap();
+    if let Some(info) = slot.as_mut() {
+        f(info);
+    }
+}
+
+/// Push an `AiInstall` event carrying the current AI panel state.
+fn emit_ai(app: &AppHandle, message: impl Into<String>, progress: Option<u8>) {
+    let info = {
+        let state = app.state::<Mutex<SharedState>>();
+        let guard = state.lock().unwrap();
+        // Bind before the tail so the MutexGuard temporary drops first.
+        let snapshot = guard.ai_progress.lock().unwrap().clone();
+        snapshot
+    };
+    let mut ev = Event::new(Stage::AiInstall, message);
+    if let Some(p) = progress {
+        ev = ev.progress(p);
+    }
+    if let Some(a) = info {
+        ev = ev.ai(a);
+    }
+    emit_ev(app, ev);
+}
+
+/// Drop the in-flight file row (a file finished, or pip reports no bytes).
+fn clear_file(a: &mut AiProgress) {
+    a.file = None;
+    a.file_pct = None;
+    a.file_done = None;
+    a.file_total = None;
+}
+
 fn phase0_fetch(
     app: &AppHandle,
     state: &tauri::State<'_, Mutex<SharedState>>,
@@ -258,44 +329,93 @@ fn phase0_fetch(
                 }
             }
             "TOTAL" => {
-                let pending = parts.get(1).unwrap_or(&"?");
-                let saved = parts.get(2).unwrap_or(&"0");
+                let pending_s = parts.get(1).unwrap_or(&"?");
+                let pending: u32 = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let saved: u32 = parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(0);
                 let bytes: u64 = parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
-                let msg = if saved.parse::<u64>().unwrap_or(0) > 0 {
+                let ok_bytes: u64 = parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let msg = if saved > 0 {
                     format!(
-                        "Preparing {pending} packages — {} total ({saved} already saved)",
+                        "Preparing {pending_s} packages — {} total ({saved} already saved)",
                         mb(bytes)
                     )
                 } else {
-                    format!("Preparing {pending} packages — {} to download", mb(bytes))
+                    format!("Preparing {pending_s} packages — {} to download", mb(bytes))
                 };
-                emit_ev(app, Event::new(Stage::AiInstall, msg).progress(3));
+                // Step 2 becomes active: sizes are known now, so the byte
+                // bar starts at what is already on disk instead of at zero
+                // (a resumed install must not look like it is regressing).
+                let comment = if saved > 0 {
+                    format!(
+                        "{} is already saved and will be skipped — {} left to fetch.",
+                        mb(ok_bytes),
+                        mb(bytes.saturating_sub(ok_bytes))
+                    )
+                } else {
+                    format!(
+                        "{} to download in total. The OCR engine alone is about 102 MB, and this only happens once.",
+                        mb(bytes)
+                    )
+                };
+                ai_update(app, |a| {
+                    a.step = 2;
+                    a.done = ok_bytes;
+                    a.total = bytes;
+                    a.saved = saved;
+                    a.files_done = saved;
+                    a.files_total = saved + pending;
+                    clear_file(a);
+                    a.comment = Some(comment);
+                });
+                emit_ai(app, msg, Some(3));
             }
             "PKG" => {
                 let (i, n, file) = (parts.get(1), parts.get(2), parts.get(3));
                 if let (Some(i), Some(n), Some(f)) = (i, n, file) {
-                    emit_ev(app, Event::new(Stage::AiInstall, format!("Downloading ({i}/{n}) {f}")));
+                    ai_update(app, |a| {
+                        a.step = 2;
+                        a.file = Some(f.to_string());
+                        a.file_pct = Some(0);
+                        a.file_done = Some(0);
+                        a.file_total = None;
+                        a.comment = Some(
+                            "Every file is checked against its SHA-256 fingerprint before it is kept."
+                                .into(),
+                        );
+                    });
+                    emit_ai(app, format!("Downloading ({i}/{n}) {f}"), None);
                 }
             }
             "RETRY" => {
                 // Requirement #2: visible backoff. "file | attempt | max | delay | reason"
-                if let (Some(f), Some(a), Some(m), Some(d)) =
+                if let (Some(f), Some(attempt), Some(m), Some(d)) =
                     (parts.get(1), parts.get(2), parts.get(3), parts.get(4))
                 {
-                    emit_ev(app, Event::new(
-                        Stage::AiInstall,
-                        format!("Connection trouble on {f} — retry {a}/{m} in {d}s (download resumes)"),
-                    ));
+                    ai_update(app, |a| {
+                        a.comment = Some(
+                            "Connection trouble — the download resumes where it stopped, and nothing already verified is fetched again."
+                                .into(),
+                        );
+                    });
+                    emit_ai(
+                        app,
+                        format!(
+                            "Connection trouble on {f} — retry {attempt}/{m} in {d}s (download resumes)"
+                        ),
+                        None,
+                    );
                 }
             }
             "PROGRESS" => {
-                // pct | i | n | filename | got | size
+                // pct | i | n | filename | got | size | done
+                //   ^install-wide  ^current file only        ^install-wide
                 let pct: u8 = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0);
-                let idx = parts.get(2).and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
-                let n = parts.get(3).and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+                let idx: u32 = parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let n: u32 = parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
                 let file = parts.get(4).copied().unwrap_or("package");
                 let got: u64 = parts.get(5).and_then(|v| v.parse().ok()).unwrap_or(0);
                 let size: u64 = parts.get(6).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let done: u64 = parts.get(7).and_then(|v| v.parse().ok()).unwrap_or(0);
                 let mut msg = if size > 0 {
                     format!("Downloading ({idx}/{n}) {file} — {} / {} ({pct}%)", mb(got), mb(size))
                 } else {
@@ -305,15 +425,58 @@ fn phase0_fetch(
                     msg.truncate(157);
                     msg.push('…');
                 }
+                let file_pct = if size > 0 {
+                    ((got * 100 / size).min(100)) as u8
+                } else {
+                    0
+                };
+                ai_update(app, |a| {
+                    a.step = 2;
+                    if done > 0 {
+                        a.done = done;
+                    }
+                    if a.files_total == 0 {
+                        a.files_total = a.saved + n;
+                    }
+                    a.files_done = a.saved + idx.saturating_sub(1);
+                    a.file = Some(file.to_string());
+                    a.file_pct = Some(file_pct);
+                    a.file_done = Some(got);
+                    a.file_total = Some(size);
+                    a.comment = Some(
+                        "Every file is checked against its SHA-256 fingerprint before it is kept."
+                            .into(),
+                    );
+                });
                 let mapped = 2u8.saturating_add(((pct as u32 * 68) / 100) as u8);
-                emit_ev(app, Event::new(Stage::AiInstall, msg).progress(mapped));
+                emit_ai(app, msg, Some(mapped));
             }
             "FILE_DONE" => {
                 if let Some(f) = parts.get(3) {
                     append_log_line(&format!("verified: {f}"));
                 }
+                let idx: u32 = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                ai_update(app, |a| {
+                    a.step = 2;
+                    a.verified = a.verified.saturating_add(1);
+                    a.files_done = a.saved.saturating_add(idx);
+                    clear_file(a);
+                    let (done, total) = (a.files_done, a.files_total);
+                    a.comment = Some(if total > 0 {
+                        format!("{done} of {total} files verified and saved.")
+                    } else {
+                        format!("{done} files verified and saved.")
+                    });
+                });
             }
             "ALL_DONE" => {
+                ai_update(app, |a| {
+                    a.step = 2;
+                    clear_file(a);
+                    a.comment = Some(
+                        "Large packages done — fetching the remaining smaller ones next.".into(),
+                    );
+                });
                 emit_ev(app, Event::new(
                     Stage::AiInstall,
                     "All large packages downloaded and verified",
@@ -380,14 +543,28 @@ fn phase1_pip_download(
     let mut last_lines: Vec<String> = Vec::new();
 
     for attempt in 1..=PHASE1_ATTEMPTS {
-        emit_ev(app, Event::new(
-            Stage::AiInstall,
+        // pip publishes no byte sizes for the transitive remainder, so the
+        // byte/file rows would freeze on phase-0 numbers — hide them and
+        // let the message + comment carry this phase instead.
+        ai_update(app, |a| {
+            a.step = 2;
+            a.total = 0;
+            a.files_total = 0;
+            clear_file(a);
+            a.comment = Some(
+                "Fetching the remaining smaller packages — pip reports these without sizes."
+                    .into(),
+            );
+        });
+        emit_ai(
+            app,
             if attempt == 1 {
-                "Fetching the remaining AI packages…".into()
+                "Fetching the remaining AI packages…".to_string()
             } else {
                 format!("Retrying package downloads (attempt {attempt}/{PHASE1_ATTEMPTS})…")
             },
-        ).progress(72));
+            Some(72),
+        );
 
         let spec = proc::SpawnSpec {
             program: py.clone(),
@@ -422,18 +599,25 @@ fn phase1_pip_download(
                 // "file.whl (200.8 MB)" — show package + size (requirement #6).
                 let pkg = rest.split(" (from").next().unwrap_or(rest).trim();
                 let progress = 73u8.saturating_add((n.min(14)) as u8);
-                emit_ev(app, Event::new(
-                    Stage::AiInstall,
-                    format!("Downloading {n}: {pkg}"),
-                ).progress(progress));
+                ai_update(app, |a| {
+                    a.step = 2;
+                    a.comment = Some(
+                        "Fetching the remaining smaller packages — each one is still hash-checked before it is kept."
+                            .into(),
+                    );
+                });
+                emit_ai(app, format!("Downloading {n}: {pkg}"), Some(progress));
             }
         })?;
 
         if run.ok {
-            emit_ev(app, Event::new(
-                Stage::AiInstall,
-                "All packages downloaded",
-            ).progress(88));
+            ai_update(app, |a| {
+                a.step = 2;
+                clear_file(a);
+                a.comment =
+                    Some("All packages downloaded — installing from the local cache next.".into());
+            });
+            emit_ai(app, "All packages downloaded", Some(88));
             return Ok(());
         }
 
@@ -468,7 +652,17 @@ fn phase2_offline_install(
     payload: &PathBuf,
     env: &[(String, String)],
 ) -> Result<(), Fail> {
-    emit_ev(app, Event::new(Stage::AiInstall, "Installing packages…").progress(92));
+    // Step 3: everything is on disk, so no more network — worth saying
+    // out loud, since this is the stretch users are most likely to doubt.
+    ai_update(app, |a| {
+        a.step = 3;
+        clear_file(a);
+        a.comment = Some(
+            "Installing from the local cache — no further network needed. This usually takes about a minute."
+                .into(),
+        );
+    });
+    emit_ai(app, "Installing packages…", Some(92));
 
     let spec = proc::SpawnSpec {
         program: py.clone(),
@@ -492,7 +686,15 @@ fn phase2_offline_install(
 
     let run = run_proc(app, state, &spec, |_app, _line| {})?;
     if run.ok {
-        emit_ev(app, Event::new(Stage::AiInstall, "Installing packages… done").progress(99));
+        ai_update(app, |a| {
+            a.step = 3;
+            clear_file(a);
+            a.comment = Some(
+                "Installed — the engine is unpacking its last files, then AI recognition is ready."
+                    .into(),
+            );
+        });
+        emit_ai(app, "Installing packages… done", Some(99));
         return Ok(());
     }
     Err(classify_pip(&run.lines))

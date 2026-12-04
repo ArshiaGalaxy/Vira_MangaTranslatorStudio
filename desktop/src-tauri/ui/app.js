@@ -16,12 +16,41 @@ const els = {
   installAi: $("install-ai"),
   aiBadge: $("ai-badge"),
   note: $("note"),
+  // "Install AI" detail panel (replaces the checklist while installing).
+  aiPanel: $("ai-panel"),
+  aiSteps: $("ai-steps"),
+  aiStats: $("ai-stats"),
+  aiFile: $("ai-file"),
+  aiFileName: $("ai-file-name"),
+  aiFilePct: $("ai-file-pct"),
+  aiFileBar: $("ai-file-bar"),
+  aiComment: $("ai-comment"),
+  // New-version banner.
+  banner: $("update-banner"),
+  updTitle: $("upd-title"),
+  updSub: $("upd-sub"),
+  updPrimary: $("upd-primary"),
+  updBarWrap: $("upd-bar-wrap"),
+  updBar: $("upd-bar"),
+  updStats: $("upd-stats"),
+  version: $("app-version"),
 };
+
+/** Last UpdateInfo pushed by Rust (null until the release check answers). */
+let update = null;
 
 function setProgress(p) {
   const v = Math.max(0, Math.min(100, Number(p) || 0));
   els.progress.style.width = v + "%";
   document.getElementById("progress-shell").setAttribute("aria-valuenow", String(v));
+}
+
+function mb(bytes) {
+  const b = Number(bytes) || 0;
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
+  if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+  if (b > 0) return b + " KB";
+  return "0 MB";
 }
 
 function stageRows() {
@@ -45,6 +74,88 @@ function setError(title, detail) {
 
 function clearError() {
   els.errorBox.classList.add("hidden");
+}
+
+/** Swap the bootstrap checklist for the AI-install panel (or back). */
+function setAiMode(on) {
+  els.steps.classList.toggle("hidden", on);
+  els.aiPanel.classList.toggle("hidden", !on);
+}
+
+/** Render the AiProgress payload: phase chips, counts, file bar, comment. */
+function renderAi(a) {
+  if (!a) return;
+  setAiMode(true);
+
+  const step = Number(a.step) || 0;
+  for (const li of els.aiSteps.querySelectorAll("li")) {
+    const s = Number(li.dataset.step);
+    li.classList.toggle("done", step > 0 && s < step);
+    li.classList.toggle("active", s === step);
+  }
+
+  // Every row is optional: pip phases publish no byte sizes, and phase 0
+  // publishes no file counts until TOTAL arrives. Hide what we don't know
+  // rather than rendering a plausible-looking wrong number.
+  const bits = [];
+  if (a.total > 0) bits.push(`${mb(a.done)} of ${mb(a.total)}`);
+  if (a.files_total > 0) bits.push(`${a.files_done} of ${a.files_total} files`);
+  if (a.verified > 0 && a.files_total > 0) bits.push(`✓ ${a.verified} verified`);
+  els.aiStats.textContent = bits.join("  ·  ");
+  els.aiStats.classList.toggle("hidden", bits.length === 0);
+
+  const showFile = !!a.file && a.file_total > 0;
+  els.aiFile.classList.toggle("hidden", !showFile);
+  if (showFile) {
+    const pct = Math.max(0, Math.min(100, Number(a.file_pct) || 0));
+    els.aiFileName.textContent = a.file;
+    els.aiFilePct.textContent = `${pct}%  ·  ${mb(a.file_done)} / ${mb(a.file_total)}`;
+    els.aiFileBar.style.width = pct + "%";
+  }
+
+  els.aiComment.textContent = a.comment || "";
+}
+
+/** Render the update banner for every state of the download lifecycle. */
+function renderUpdate(u) {
+  if (!u) return;
+  update = u;
+  els.banner.classList.remove("hidden");
+  els.updTitle.textContent = `Vira ${u.version} is available`;
+
+  const size = u.size > 0 ? ` · ${mb(u.size)} download` : "";
+  const pct = Math.max(0, Math.min(100, Number(u.pct) || 0));
+  els.updBar.style.width = pct + "%";
+
+  switch (u.state) {
+    case "downloading":
+      els.updSub.textContent = "Downloading the installer — you can keep using Vira meanwhile.";
+      els.updPrimary.textContent = "Downloading…";
+      els.updPrimary.disabled = true;
+      els.updBarWrap.classList.remove("hidden");
+      els.updStats.textContent = `${mb(u.done)} of ${mb(u.total || u.size)}  ·  ${pct}%`;
+      break;
+    case "ready":
+      els.updSub.textContent = "Installer downloaded. Vira will close and the installer will open.";
+      els.updPrimary.textContent = "Install & restart";
+      els.updPrimary.disabled = false;
+      els.updBarWrap.classList.remove("hidden");
+      els.updStats.textContent = `${mb(u.done)} of ${mb(u.total || u.size)}  ·  ready`;
+      break;
+    case "failed":
+      els.updSub.textContent = "The download did not finish — nothing was lost, try again.";
+      els.updPrimary.textContent = "Try again";
+      els.updPrimary.disabled = false;
+      els.updBarWrap.classList.add("hidden");
+      break;
+    default: {
+      const head = u.notes || "A newer build is ready.";
+      els.updSub.textContent = size ? `${head}${size}` : head;
+      els.updPrimary.textContent = "Update now";
+      els.updPrimary.disabled = false;
+      els.updBarWrap.classList.add("hidden");
+    }
+  }
 }
 
 async function init() {
@@ -83,6 +194,31 @@ async function init() {
     invoke("install_ai");
   });
 
+  // Update banner actions.
+  els.updPrimary.addEventListener("click", async () => {
+    if (!update) return;
+    if (update.state === "ready") {
+      els.updPrimary.disabled = true;
+      els.updPrimary.textContent = "Starting installer…";
+      try {
+        await invoke("run_update");
+      } catch (e) {
+        // The launcher survives a failed spawn — say why, offer the retry.
+        els.updSub.textContent = String(e);
+        els.updPrimary.disabled = false;
+        els.updPrimary.textContent = "Install & restart";
+      }
+      return;
+    }
+    els.updPrimary.disabled = true;
+    els.updPrimary.textContent = "Downloading…";
+    invoke("download_update");
+  });
+  $("upd-page").addEventListener("click", () => {
+    if (update && update.page) invoke("open_url", { url: update.page });
+  });
+  $("upd-later").addEventListener("click", () => els.banner.classList.add("hidden"));
+
   await listen("vira://event", (event) => {
     const payload = event.payload || {};
     handleMessage(payload);
@@ -92,12 +228,15 @@ async function init() {
   try {
     const snap = await invoke("get_snapshot");
     if (snap && snap.stage) {
+      if (snap.version) els.version.textContent = `Vira ${snap.version}`;
       handleMessage({
         stage: snap.stage,
         message: snap.stage_message ?? "",
         error: snap.failed || undefined,
         progress: null,
       });
+      // The release check may have answered before this page loaded.
+      if (snap.update) renderUpdate(snap.update);
       if (snap.ai_state === "installed") setAiState("installed");
       else if (snap.ai_state === "not_installed") setAiState("not_installed");
       else setAiState("installing");
@@ -126,9 +265,20 @@ const stageTitles = {
 };
 
 function handleMessage(payload) {
-  const { stage, message, detail, progress, error } = payload;
+  // Rust serializes Stage as snake_case (PythonEnv → "python_env",
+  // AiInstall → "ai_install") while this UI names the checklist rows
+  // "pythonenv"/"aiinstall". Normalize once here so every case below —
+  // notably the aiinstall success branch that flips the AI badge — matches.
+  const rawStage = payload.stage;
+  const stage =
+    rawStage === "python_env" ? "pythonenv"
+    : rawStage === "ai_install" ? "aiinstall"
+    : rawStage;
+  const { message, detail, progress, error, ai, update: upd } = payload;
   if (message) els.message.textContent = message;
   if (progress !== null && progress !== undefined) setProgress(progress);
+  if (ai) renderAi(ai);
+  if (upd) renderUpdate(upd);
 
   switch (stage) {
     case "paths": markStage("paths", "active"); break;
@@ -143,6 +293,7 @@ function handleMessage(payload) {
       els.start.disabled = false;
       els.start.textContent = "Start";
       els.message.textContent = message || "Ready — press Start to open the studio.";
+      setAiMode(false);
       clearError();
       break;
     }
@@ -161,14 +312,23 @@ function handleMessage(payload) {
       if (progress !== null && progress !== undefined) setProgress(progress);
       if (error) {
         // Failure: offer a retry (requirement #7). The package cache is
-        // kept, so retrying resumes instead of starting over.
+        // kept, so retrying resumes instead of starting over. The panel
+        // stays up so the user can see exactly where it stopped.
         setAiState("not_installed");
         els.installAi.disabled = false;
         els.installAi.textContent = "Retry install";
+        setAiMode(true);
       } else if (progress >= 100) {
         els.title.textContent = "AI libraries installed";
         clearError();
         setAiState("installed");
+        // Hand the screen back to the normal checklist, fully ticked.
+        setAiMode(false);
+        stageOrder.forEach((s) => markStage(s, "done"));
+        markStage("ready", "done");
+        els.message.textContent =
+          message || "AI libraries installed — press Start to open the studio.";
+        els.start.disabled = false;
       }
       break;
     }
@@ -179,6 +339,7 @@ function handleMessage(payload) {
       els.title.textContent = "Something went wrong";
       els.start.disabled = true;
       els.start.textContent = "Start";
+      setAiMode(false);
 setError(titleFallback(stage), [message, detail].filter(Boolean).join("\n\n"));
       els.note.textContent = "You can retry — progress already made is kept.";
       break;

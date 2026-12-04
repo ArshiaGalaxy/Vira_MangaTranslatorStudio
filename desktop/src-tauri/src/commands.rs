@@ -69,3 +69,21 @@ pub fn open_url(url: String) {
         .arg(url)
         .output();
 }
+
+/// Re-run the release check (the "Check again" affordance on the banner).
+#[tauri::command]
+pub fn check_update(app: tauri::AppHandle) {
+    crate::update::check_async(app);
+}
+
+/// Download the new installer into the app data dir, with progress events.
+#[tauri::command]
+pub fn download_update(app: tauri::AppHandle) {
+    crate::update::download_async(app);
+}
+
+/// Start the downloaded installer and exit Vira so it can replace files.
+#[tauri::command]
+pub fn run_update(app: tauri::AppHandle) -> Result<(), String> {
+    crate::update::run(app)
+}

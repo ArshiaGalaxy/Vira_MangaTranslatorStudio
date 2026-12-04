@@ -17,6 +17,7 @@ mod runtime;
 mod services;
 mod setup;
 mod state;
+mod update;
 
 use std::sync::Mutex;
 use tauri::Manager;
@@ -37,12 +38,19 @@ fn main() {
             commands::install_ai,
             commands::open_logs,
             commands::open_url,
+            commands::check_update,
+            commands::download_update,
+            commands::run_update,
         ])
         .setup(|app| {
             // Job object: all child processes Vira spawns are reaped if Vira dies.
             jobobj::init_vira_job();
             app.manage(Mutex::new(SharedState::bootstrap(app.handle().clone())));
             setup::run_bootstrap(app.handle().clone());
+            // Release check runs alongside setup so the banner is ready by
+            // the time the user looks at the start screen. Best-effort: a
+            // failed check only writes a log line (see update.rs).
+            update::check_async(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
