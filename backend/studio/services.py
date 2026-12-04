@@ -451,6 +451,68 @@ def _load_page_image(project: Project, page_number: int) -> Image.Image | None:
         return image.copy()
 
 
+# ── Watermark ────────────────────────────────────────────────────────────────
+
+# Fixed stamp geometry (no slider): the watermark is 20% of the page width,
+# inset 2% from the edge it is aligned to.
+WATERMARK_WIDTH_FRACTION = 0.20
+WATERMARK_MARGIN_FRACTION = 0.02
+
+
+def _watermark_path(page: Page) -> Path | None:
+    """Resolve the page's watermark media URL to a file, if it has one."""
+    url = (page.watermark_image or "").strip()
+    if not url or not url.startswith("/media/"):
+        return None
+    return Path(settings.MEDIA_ROOT) / url.removeprefix("/media/")
+
+
+def _burn_watermark(image: Image.Image, page: Page) -> Image.Image:
+    """Stamp `page`'s watermark onto `image` and return an RGB image.
+
+    The stamp is scaled to 20% of the page width and inset by 2% at the
+    position named by `page.watermark_position` (one of the nine grid
+    cells). Pages with no watermark — or whose file has gone missing —
+    pass through untouched, so an export never fails over a stale URL.
+    """
+    path = _watermark_path(page)
+    if path is None or not path.exists():
+        return image
+    try:
+        with Image.open(path) as source:
+            stamp = source.convert("RGBA")
+    except OSError:
+        return image
+
+    page_w, page_h = image.size
+    if page_w <= 0 or page_h <= 0 or stamp.width <= 0 or stamp.height <= 0:
+        return image
+
+    width = max(1, int(round(page_w * WATERMARK_WIDTH_FRACTION)))
+    height = max(1, int(round(stamp.height * width / stamp.width)))
+    stamp = stamp.resize((width, height), Image.LANCZOS)
+
+    margin = int(round(page_w * WATERMARK_MARGIN_FRACTION))
+    columns = {"left": margin,
+               "center": (page_w - width) // 2,
+               "right": page_w - width - margin}
+    rows = {"top": margin,
+            "mid": (page_h - height) // 2,
+            "center": (page_h - height) // 2,
+            "bottom": page_h - height - margin}
+
+    # "bottom-right" → ("bottom", "right"); a bare "center" is both axes.
+    position = (page.watermark_position
+                or Page.WatermarkPosition.BOTTOM_RIGHT).split("-")
+    row, column = (position[0], position[-1]) if len(position) == 2 \
+        else ("center", "center")
+
+    base = image.copy() if image.mode == "RGB" else image.convert("RGB")
+    base.paste(stamp, (columns.get(column, columns["center"]),
+                       rows.get(row, rows["center"])), stamp)
+    return base
+
+
 # ── Extract ──────────────────────────────────────────────────────────────────
 
 
@@ -1020,7 +1082,10 @@ def run_apply(ctx: JobContext) -> dict:
         stats = {"rendered_regions": 0, "elapsed": "0.0s"}
         ctx.progress(0.9, "All pages already rendered — exporting")
 
-    output_images = [done_images[p.page_number] for p in pages]
+    # Burn the watermark into every rendered export (webtoon strip, ZIP,
+    # PDF) — alignment is positional, so page N's stamp comes from page N.
+    output_images = [_burn_watermark(done_images[p.page_number], p)
+                     for p in pages]
 
     # Save rendered previews + exports
     ctx.progress(0.92, "Exporting")
@@ -1081,8 +1146,16 @@ def run_apply(ctx: JobContext) -> dict:
         psd_list = []
         for p, out_img in zip(pages, output_images):
             page_blks = pages_map.get(p.page_number, [])
+            # Background = the text-free art when we have it (stamp it here,
+            # it never went through the export list), else the rendered page,
+            # which `_burn_watermark` already stamped above.
+            background = cleaned_images.get(p.page_number)
+            if background is None:
+                background = out_img
+            else:
+                background = _burn_watermark(background, p)
             psd_list.append(create_page_psd(
-                cleaned_images.get(p.page_number, out_img),
+                background,
                 page_blks, translations, config.font, None,
                 chapter_id, config.chapter_id,
                 text_color_rules=getattr(config.typography, "text_color", None),
@@ -1121,7 +1194,11 @@ def _run_clean_zip(ctx: JobContext, project: Project, pages: list[Page],
         if not path.exists():
             continue
         with Image.open(path) as im:
-            entries.append((p.page_number, im.copy()))
+            img = im.copy()
+        # Cleaned pages only carry the watermark when the project opts in.
+        if project.watermark_on_cleaned:
+            img = _burn_watermark(img, p)
+        entries.append((p.page_number, img))
     if not entries:
         raise RuntimeError("No cleaned pages yet — run Clean first")
 

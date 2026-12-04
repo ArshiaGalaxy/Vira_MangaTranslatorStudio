@@ -150,6 +150,7 @@ class PreviewLayoutSerializer(serializers.Serializer):
 
 class PageSerializer(serializers.ModelSerializer):
     image_url = serializers.CharField(read_only=True)
+    watermark_image_url = serializers.CharField(source="watermark_image", read_only=True)
     cleaned_image_url = serializers.SerializerMethodField()
     rendered_image_url = serializers.SerializerMethodField()
     block_count = serializers.SerializerMethodField()
@@ -161,6 +162,7 @@ class PageSerializer(serializers.ModelSerializer):
             "id", "page_number", "width", "height",
             "is_cover", "is_skipped",
             "image_url", "cleaned_image_url", "rendered_image_url",
+            "watermark_image_url", "watermark_position",
             "block_count", "translated_count",
         ]
 
@@ -225,6 +227,7 @@ class ProjectDetailSerializer(serializers.ModelSerializer):
             "pdf_file", "total_pages", "total_blocks", "translated_count",
             "progress_percent", "detected_mode", "error_message",
             "cover_pages", "skip_pages", "uses_page_sources",
+            "watermark_on_cleaned",
             "ocr_config", "font_config", "inpaint_config",
             "translator_config", "chapter_id_config",
             "active_job", "pages", "created_at", "updated_at",

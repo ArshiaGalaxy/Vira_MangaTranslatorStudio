@@ -293,6 +293,95 @@ class ProjectViewSet(viewsets.ModelViewSet):
         }
         return self._start_job(request, project, Job.Kind.APPLY, params)
 
+    @action(detail=True, methods=["post"], url_path="watermarks",
+            parser_classes=[MultiPartParser, FormParser])
+    def watermarks(self, request, pk=None):
+        """Upload a watermark image for the project.
+
+        Accepts a single multipart `image` (png/jpg/webp/…, ≤5 MB) and
+        stores it under `<project>/watermarks/`, returning the media URL
+        that pages reference via `watermark_image`.
+        """
+        project = self.get_object()
+        upload = request.FILES.get("image")
+        if upload is None:
+            return Response({"error": "image file required"}, status=400)
+
+        allowed = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+        ext = Path(upload.name or "").suffix.lower()
+        if ext not in allowed:
+            return Response(
+                {"error": f"Unsupported image type {ext or '(none)'} — "
+                          f"use {', '.join(sorted(allowed))}"},
+                status=400)
+        if upload.size > 5 * 1024 * 1024:
+            return Response({"error": "Image too large (max 5 MB)"}, status=400)
+
+        import uuid as _uuid
+
+        dest_dir = Path(settings.MEDIA_ROOT) / "projects" / str(project.id) / "watermarks"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{_uuid.uuid4().hex[:8]}{ext}"
+        try:
+            with open(dest_dir / name, "wb") as fh:
+                for chunk in upload.chunks():
+                    fh.write(chunk)
+        except OSError as exc:
+            logger.warning("Watermark save failed: %s", exc)
+            return Response({"error": f"Could not save the image: {exc}"},
+                            status=400)
+        url = f"/media/projects/{project.id}/watermarks/{name}"
+        return Response({"url": url}, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="watermark")
+    def watermark(self, request, pk=None):
+        """Update watermark settings for pages of this project.
+
+        Body (any subset): `pages` — "all" or a list of page ids;
+        `image` — media URL to set ("" clears); `position` — one of the
+        nine grid positions; `on_cleaned` — project-level toggle.
+        """
+        project = self.get_object()
+        data = request.data or {}
+
+        if "on_cleaned" in data:
+            project.watermark_on_cleaned = bool(data["on_cleaned"])
+            project.save(update_fields=["watermark_on_cleaned",
+                                        "updated_at"])
+
+        position = data.get("position")
+        if position is not None and position not in Page.WatermarkPosition.values:
+            return Response({"error": f"Unknown position: {position}"},
+                            status=400)
+
+        image = data.get("image")
+        pages = data.get("pages")
+        updated = 0
+        if pages is not None:
+            if image is None and position is None:
+                return Response({"error": "image or position required"},
+                                status=400)
+            qs = project.pages.all()
+            if pages != "all":
+                if not isinstance(pages, list) or not pages:
+                    return Response(
+                        {"error": 'pages must be "all" or a list of page ids'},
+                        status=400)
+                qs = qs.filter(id__in=pages)
+            fields = {}
+            if image is not None:
+                if image and not str(image).startswith(
+                        f"/media/projects/{project.id}/watermarks/"):
+                    return Response({"error": "image must be a watermark URL "
+                                              "of this project"}, status=400)
+                fields["watermark_image"] = str(image)
+            if position is not None:
+                fields["watermark_position"] = position
+            updated = qs.update(**fields)
+
+        return Response({"updated": updated,
+                         "on_cleaned": project.watermark_on_cleaned})
+
     @action(detail=True, methods=["post"])
     def reocr(self, request, pk=None):
         project = self.get_object()

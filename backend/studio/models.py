@@ -41,6 +41,11 @@ class Project(models.Model):
     cover_pages = models.JSONField(default=list, blank=True)
     skip_pages = models.JSONField(default=list, blank=True)
 
+    # Watermark: when True, the per-page watermark is also burned into
+    # cleaned pages (cleaned preview + clean ZIP). Rendered exports always
+    # get the watermark regardless of this flag.
+    watermark_on_cleaned = models.BooleanField(default=False)
+
     # Metadata
     total_pages = models.IntegerField(default=0)
     total_blocks = models.IntegerField(default=0)
@@ -74,6 +79,25 @@ class Page(models.Model):
     height = models.IntegerField(default=0)
     is_cover = models.BooleanField(default=False)
     is_skipped = models.BooleanField(default=False)
+
+    # Watermark (per page): media URL of the uploaded image + one of the
+    # nine grid positions. Empty image = no watermark for this page.
+    class WatermarkPosition(models.TextChoices):
+        TOP_LEFT = "top-left", "Top left"
+        TOP_CENTER = "top-center", "Top center"
+        TOP_RIGHT = "top-right", "Top right"
+        MID_LEFT = "mid-left", "Middle left"
+        CENTER = "center", "Center"
+        MID_RIGHT = "mid-right", "Middle right"
+        BOTTOM_LEFT = "bottom-left", "Bottom left"
+        BOTTOM_CENTER = "bottom-center", "Bottom center"
+        BOTTOM_RIGHT = "bottom-right", "Bottom right"
+
+    watermark_image = models.CharField(max_length=500, blank=True, default="")
+    watermark_position = models.CharField(
+        max_length=16, choices=WatermarkPosition.choices,
+        default=WatermarkPosition.BOTTOM_RIGHT,
+    )
 
     class Meta:
         ordering = ["page_number"]
