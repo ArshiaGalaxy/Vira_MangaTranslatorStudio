@@ -222,11 +222,14 @@ fn tail(out: &std::process::Output, limit: usize) -> String {
 
 /// Detect whether the AI extras are installed: the marker file written by
 /// ai.rs after a successful install AND every model listed in the payload's
-/// `requirements-ai-assets.txt` present in the app data models dir.
+/// `requirements-ai-assets.txt` present in the app data models dir AND every
+/// pin in the payload's `requirements-ai.txt` present in site-packages.
 ///
-/// The model check matters: the marker alone only proves the pip phases ran
-/// once — a deleted (or never-fetched) lama.onnx must not read as
-/// "installed" while the badge claims AI tools are ready.
+/// Both checks matter: the marker alone only proves the pip phases ran once
+/// — against whatever the requirements said at that time. A deleted
+/// lama.onnx, or a pin added after the marker was written (onnxruntime),
+/// must not read as "installed" while the badge claims AI tools are ready
+/// and the launcher disables the only button that could repair it.
 pub fn ai_installed(sp: &Path, payload: &Path) -> bool {
     ai_installed_in(sp, payload, &crate::paths::user_data_dir().join("models"))
 }
@@ -235,15 +238,81 @@ fn ai_installed_in(sp: &Path, payload: &Path, models_dir: &Path) -> bool {
     if !(sp.is_dir() && sp.join(MARKER_AI).is_file()) {
         return false;
     }
-    let spec = payload.join("backend").join("requirements-ai-assets.txt");
-    // Fail closed: without the spec we cannot prove the required models are
-    // present, so report not-installed (reinstalling surfaces the cause).
-    let Ok(text) = std::fs::read_to_string(&spec) else {
+    let backend = payload.join("backend");
+    // Fail closed on both payload files: without them we cannot prove the
+    // installed state, so report not-installed (reinstalling surfaces the
+    // cause).
+    let Ok(req_text) = std::fs::read_to_string(backend.join("requirements-ai.txt"))
+    else {
+        return false;
+    };
+    if !pins_installed(sp, &req_text) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(backend.join("requirements-ai-assets.txt"))
+    else {
         return false;
     };
     required_models(&text)
         .iter()
         .all(|name| models_dir.join(name).is_file())
+}
+
+/// True when every `name==version` pin in `requirements-ai.txt` has its
+/// dist-info directory in `site-packages`.
+///
+/// The marker alone only proves the pip phases ran *once* — against
+/// whatever the requirements file said at that time. A pin added later
+/// (onnxruntime, Nov 10) leaves the marker valid while the package is
+/// missing, which read as "installed" with no way to repair (the launcher
+/// disables Install AI once installed).
+fn pins_installed(sp: &Path, requirements: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(sp) else {
+        return false;
+    };
+    let installed: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    requirements
+        .lines()
+        .map(|raw| raw.split('#').next().unwrap_or("").trim())
+        .filter(|line| !line.is_empty())
+        .all(|line| {
+            let Some((name, version)) = line.split_once("==") else {
+                // Non-pinned requirement (e.g. a bare package name): we
+                // cannot prove the version, so require any dist-info for it.
+                let name = normalize_dist_name(line);
+                return installed
+                    .iter()
+                    .any(|d| d.starts_with(&format!("{name}-")) && d.ends_with(".dist-info"));
+            };
+            let dir = format!(
+                "{}-{}.dist-info",
+                normalize_dist_name(name),
+                version.trim()
+            );
+            installed.iter().any(|d| d.eq_ignore_ascii_case(&dir))
+        })
+}
+
+/// PEP 503 normalized distribution name as pip writes it into dist-info
+/// directory names: lowercase, runs of `-`/`_`/`.` collapse to `_`.
+fn normalize_dist_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for c in name.trim().chars() {
+        if c == '-' || c == '_' || c == '.' {
+            if !out.is_empty() && !prev_sep {
+                out.push('_');
+            }
+            prev_sep = true;
+        } else {
+            out.extend(c.to_lowercase());
+            prev_sep = false;
+        }
+    }
+    out
 }
 
 /// Model filenames declared by asset-spec lines `url|filename|sha256`
@@ -300,20 +369,41 @@ mod tests {
         .unwrap();
     }
 
+    fn write_reqs(payload: &Path, body: &str) {
+        fs::create_dir_all(payload.join("backend")).unwrap();
+        fs::write(payload.join("backend").join("requirements-ai.txt"), body)
+            .unwrap();
+    }
+
+    /// Simulate pip having installed `pin` (e.g. "onnxruntime-1.23.2") into
+    /// site-packages by creating its dist-info directory.
+    fn add_dist(sp: &Path, pin: &str) {
+        fs::create_dir_all(sp.join(format!("{pin}.dist-info"))).unwrap();
+    }
+
+    /// Baseline fixture: marker + models + a requirements file whose single
+    /// pin is installed. Tests then remove one piece to isolate each rule.
+    fn base(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let root = tmp(tag);
+        let sp = root.join("sp");
+        fs::create_dir_all(&sp).unwrap();
+        fs::write(sp.join(MARKER_AI), "ok").unwrap();
+        add_dist(&sp, "onnxruntime-1.23.2");
+        let payload = root.join("payload");
+        write_spec(&payload, LAMA_SPEC);
+        write_reqs(&payload, "onnxruntime==1.23.2\n");
+        let models = root.join("models");
+        fs::create_dir_all(&models).unwrap();
+        fs::write(models.join("lama.onnx"), b"onnx-bytes").unwrap();
+        (root, sp, payload, models)
+    }
+
     const LAMA_SPEC: &str = "https://example.com/lama.onnx|lama.onnx|\
         351e481e287f345b7fbfd026068cfb9ec0c7f24b440e6501458ebe54a833d1a1\n";
 
     #[test]
     fn installed_requires_marker_and_model() {
-        let root = tmp("both");
-        let sp = root.join("sp");
-        fs::create_dir_all(&sp).unwrap();
-        fs::write(sp.join(MARKER_AI), "ok").unwrap();
-        let payload = root.join("payload");
-        write_spec(&payload, LAMA_SPEC);
-        let models = root.join("models");
-        fs::create_dir_all(&models).unwrap();
-        fs::write(models.join("lama.onnx"), b"onnx-bytes").unwrap();
+        let (_root, sp, payload, models) = base("both");
         assert!(ai_installed_in(&sp, &payload, &models));
     }
 
@@ -321,27 +411,15 @@ mod tests {
     fn marker_without_model_is_not_installed() {
         // The bug: a deleted (or never-fetched) model must not read as
         // "installed" just because the pip marker exists.
-        let root = tmp("no-model");
-        let sp = root.join("sp");
-        fs::create_dir_all(&sp).unwrap();
-        fs::write(sp.join(MARKER_AI), "ok").unwrap();
-        let payload = root.join("payload");
-        write_spec(&payload, LAMA_SPEC);
-        let models = root.join("models");
-        fs::create_dir_all(&models).unwrap();
+        let (_root, sp, payload, models) = base("no-model");
+        fs::remove_file(models.join("lama.onnx")).unwrap();
         assert!(!ai_installed_in(&sp, &payload, &models));
     }
 
     #[test]
     fn missing_marker_is_not_installed() {
-        let root = tmp("no-marker");
-        let sp = root.join("sp");
-        fs::create_dir_all(&sp).unwrap();
-        let payload = root.join("payload");
-        write_spec(&payload, LAMA_SPEC);
-        let models = root.join("models");
-        fs::create_dir_all(&models).unwrap();
-        fs::write(models.join("lama.onnx"), b"onnx-bytes").unwrap();
+        let (_root, sp, payload, models) = base("no-marker");
+        fs::remove_file(sp.join(MARKER_AI)).unwrap();
         assert!(!ai_installed_in(&sp, &payload, &models));
     }
 
@@ -349,48 +427,87 @@ mod tests {
     fn missing_assets_spec_fails_closed() {
         // Without the spec we cannot prove which models are required, so
         // report not-installed instead of trusting the marker alone.
-        let root = tmp("no-spec");
-        let sp = root.join("sp");
-        fs::create_dir_all(&sp).unwrap();
-        fs::write(sp.join(MARKER_AI), "ok").unwrap();
-        let payload = root.join("payload");
-        fs::create_dir_all(payload.join("backend")).unwrap();
-        let models = root.join("models");
-        fs::create_dir_all(&models).unwrap();
-        fs::write(models.join("lama.onnx"), b"onnx-bytes").unwrap();
+        let (_root, sp, payload, models) = base("no-spec");
+        fs::remove_file(payload.join("backend").join("requirements-ai-assets.txt"))
+            .unwrap();
         assert!(!ai_installed_in(&sp, &payload, &models));
     }
 
     #[test]
     fn empty_assets_spec_means_no_models_required() {
-        let root = tmp("empty-spec");
-        let sp = root.join("sp");
-        fs::create_dir_all(&sp).unwrap();
-        fs::write(sp.join(MARKER_AI), "ok").unwrap();
-        let payload = root.join("payload");
+        let (_root, sp, payload, models) = base("empty-spec");
         write_spec(&payload, "# no models required\n");
-        let models = root.join("models");
-        fs::create_dir_all(&models).unwrap();
         assert!(ai_installed_in(&sp, &payload, &models));
     }
 
     #[test]
     fn every_listed_model_must_exist() {
-        let root = tmp("two-models");
-        let sp = root.join("sp");
-        fs::create_dir_all(&sp).unwrap();
-        fs::write(sp.join(MARKER_AI), "ok").unwrap();
-        let payload = root.join("payload");
+        let (root, sp, payload, models) = base("two-models");
         write_spec(
             &payload,
             "https://example.com/a.onnx|model-a.onnx|aaaa\n\
              https://example.com/b.onnx|model-b.onnx|bbbb\n",
         );
-        let models = root.join("models");
-        fs::create_dir_all(&models).unwrap();
         fs::write(models.join("model-a.onnx"), b"onnx-bytes").unwrap();
         assert!(!ai_installed_in(&sp, &payload, &models));
         fs::write(models.join("model-b.onnx"), b"onnx-bytes").unwrap();
+        assert!(ai_installed_in(&sp, &payload, &models));
+        let _ = root;
+    }
+
+    #[test]
+    fn stale_marker_with_uninstalled_pin_is_not_installed() {
+        // The Dec-4 bug: the marker was written Nov 8 against an older
+        // requirements-ai.txt (no onnxruntime pin). Marker + model existed,
+        // so the badge read "installed" while `import onnxruntime` failed
+        // and the disabled button left no way to repair. Every pin in the
+        // payload's requirements-ai.txt must be present in site-packages.
+        let (_root, sp, payload, models) = base("stale-pin");
+        write_reqs(
+            &payload,
+            "paddleocr==3.7.0\nonnxruntime==1.23.2\n",
+        );
+        add_dist(&sp, "paddleocr-3.7.0");
+        // Drop the pin the old marker predates: this is the exact machine
+        // state from Dec 4 (marker Nov 8, onnxruntime added Nov 10).
+        fs::remove_dir_all(sp.join("onnxruntime-1.23.2.dist-info")).unwrap();
+        assert!(!ai_installed_in(&sp, &payload, &models));
+        add_dist(&sp, "onnxruntime-1.23.2");
+        assert!(ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn missing_requirements_file_fails_closed() {
+        // Same reasoning as the assets spec: without requirements-ai.txt we
+        // cannot prove the pins are installed.
+        let (_root, sp, payload, models) = base("no-reqs");
+        fs::remove_file(payload.join("backend").join("requirements-ai.txt")).unwrap();
+        assert!(!ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn requirement_pins_are_matched_by_normalized_dist_name() {
+        // pip writes dist-info with PEP 503 normalization: "scikit-learn" ->
+        // scikit_learn-1.7.2.dist-info, "google-generativeai" ->
+        // google_generativeai-0.8.6.dist-info.
+        let (_root, sp, payload, models) = base("normalized");
+        write_reqs(
+            &payload,
+            "scikit-learn==1.7.2\ngoogle-generativeai==0.8.6\n",
+        );
+        add_dist(&sp, "scikit_learn-1.7.2");
+        assert!(!ai_installed_in(&sp, &payload, &models));
+        add_dist(&sp, "google_generativeai-0.8.6");
+        assert!(ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn comments_and_blank_lines_in_requirements_are_ignored() {
+        let (_root, sp, payload, models) = base("req-comments");
+        write_reqs(
+            &payload,
+            "# optional AI deps\n\nonnxruntime==1.23.2  # LaMa\n",
+        );
         assert!(ai_installed_in(&sp, &payload, &models));
     }
 
