@@ -460,11 +460,19 @@ WATERMARK_MARGIN_FRACTION = 0.02
 
 
 def _watermark_path(page: Page) -> Path | None:
-    """Resolve the page's watermark media URL to a file, if it has one."""
+    """Resolve the page's watermark media URL to a file, if it has one.
+
+    The resolved path must stay under `MEDIA_ROOT` — a crafted URL with
+    `..` segments must not read arbitrary images off disk.
+    """
     url = (page.watermark_image or "").strip()
     if not url or not url.startswith("/media/"):
         return None
-    return Path(settings.MEDIA_ROOT) / url.removeprefix("/media/")
+    root = Path(settings.MEDIA_ROOT).resolve()
+    target = (root / url.removeprefix("/media/")).resolve()
+    if not target.is_relative_to(root):
+        return None
+    return target
 
 
 def _burn_watermark(image: Image.Image, page: Page) -> Image.Image:
@@ -480,8 +488,12 @@ def _burn_watermark(image: Image.Image, page: Page) -> Image.Image:
         return image
     try:
         with Image.open(path) as source:
+            # JPEG drafts decode at reduced resolution first — a ≤5 MB
+            # file can still declare hundreds of megapixels.
+            source.draft("RGBA", (4096, 4096))
             stamp = source.convert("RGBA")
-    except OSError:
+    except (OSError, ValueError, Image.DecompressionBombError):
+        # Missing/corrupt/oversized stamp: export must not fail over it.
         return image
 
     page_w, page_h = image.size

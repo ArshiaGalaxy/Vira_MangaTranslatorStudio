@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import time
+import uuid
 
 from django.conf import settings
 from django.core.exceptions import BadRequest
@@ -317,11 +318,9 @@ class ProjectViewSet(viewsets.ModelViewSet):
         if upload.size > 5 * 1024 * 1024:
             return Response({"error": "Image too large (max 5 MB)"}, status=400)
 
-        import uuid as _uuid
-
-        dest_dir = Path(settings.MEDIA_ROOT) / "projects" / str(project.id) / "watermarks"
+        dest_dir = services._project_media(project) / "watermarks"
         dest_dir.mkdir(parents=True, exist_ok=True)
-        name = f"{_uuid.uuid4().hex[:8]}{ext}"
+        name = f"{uuid.uuid4().hex[:8]}{ext}"
         try:
             with open(dest_dir / name, "wb") as fh:
                 for chunk in upload.chunks():
@@ -344,17 +343,24 @@ class ProjectViewSet(viewsets.ModelViewSet):
         project = self.get_object()
         data = request.data or {}
 
-        if "on_cleaned" in data:
-            project.watermark_on_cleaned = bool(data["on_cleaned"])
-            project.save(update_fields=["watermark_on_cleaned",
-                                        "updated_at"])
-
+        # Validate everything before anything is written: a 400 must never
+        # half-apply the request (e.g. save `on_cleaned`, then reject the
+        # position).
         position = data.get("position")
         if position is not None and position not in Page.WatermarkPosition.values:
             return Response({"error": f"Unknown position: {position}"},
                             status=400)
 
         image = data.get("image")
+        if image:
+            img = str(image)
+            prefix = f"/media/projects/{project.id}/watermarks/"
+            # Same hardening `media_file` applies: the URL must resolve
+            # inside this project's watermarks dir — no `..` escapes.
+            if not img.startswith(prefix) or ".." in img.split("/"):
+                return Response({"error": "image must be a watermark URL "
+                                          "of this project"}, status=400)
+
         pages = data.get("pages")
         updated = 0
         if pages is not None:
@@ -367,17 +373,27 @@ class ProjectViewSet(viewsets.ModelViewSet):
                     return Response(
                         {"error": 'pages must be "all" or a list of page ids'},
                         status=400)
-                qs = qs.filter(id__in=pages)
+                # Validate the ids before the ORM sees them: a non-UUID
+                # string makes Django raise inside the query, which DRF
+                # surfaces as an unhandled 500.
+                try:
+                    ids = [str(uuid.UUID(str(p))) for p in pages]
+                except ValueError:
+                    return Response(
+                        {"error": "pages must be a list of page ids"},
+                        status=400)
+                qs = qs.filter(id__in=ids)
             fields = {}
             if image is not None:
-                if image and not str(image).startswith(
-                        f"/media/projects/{project.id}/watermarks/"):
-                    return Response({"error": "image must be a watermark URL "
-                                              "of this project"}, status=400)
                 fields["watermark_image"] = str(image)
             if position is not None:
                 fields["watermark_position"] = position
             updated = qs.update(**fields)
+
+        if "on_cleaned" in data:
+            project.watermark_on_cleaned = bool(data["on_cleaned"])
+            project.save(update_fields=["watermark_on_cleaned",
+                                        "updated_at"])
 
         return Response({"updated": updated,
                          "on_cleaned": project.watermark_on_cleaned})

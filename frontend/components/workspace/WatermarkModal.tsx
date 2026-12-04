@@ -72,6 +72,19 @@ export function WatermarkModal({
     [preview],
   );
 
+  // Keep the modal in step with the page underneath it. The workspace's
+  // arrow-key handler has no modal guard, so ArrowLeft/Right can change
+  // `selectedPage` while this is open — without a resync "Apply to this
+  // page" would write page A's stamp onto page B.
+  useEffect(() => {
+    setImage(page?.watermark_image_url ?? "");
+    setPosition((page?.watermark_position as WatermarkPosition) ?? "bottom-right");
+    setPreview((old) => {
+      if (old) URL.revokeObjectURL(old);
+      return "";
+    });
+  }, [page?.id, page?.watermark_image_url, page?.watermark_position]);
+
   async function pick(file: File | undefined) {
     if (!file) return;
     setError("");
@@ -90,6 +103,12 @@ export function WatermarkModal({
       );
       setImage(res.url);
     } catch (e) {
+      // Nothing was stored — drop the blob preview so the thumbnail can't
+      // show a file the project doesn't actually have.
+      setPreview((old) => {
+        if (old) URL.revokeObjectURL(old);
+        return "";
+      });
       setError(e instanceof Error ? e.message : t("toast.actionFailed"));
     } finally {
       setBusy(false);
@@ -112,7 +131,13 @@ export function WatermarkModal({
 
   const apply = (pages: "all" | string[]) =>
     post({ pages, image, position }, true);
-  const remove = () => post({ pages: "all", image: "" }, true);
+  // Deliberately project-wide (the button says so): one click cannot wipe a
+  // single page's stamp by surprise. Per-page clearing goes through Apply to
+  // this page with an empty image.
+  const remove = () => {
+    if (!window.confirm(t("ws.watermarkRemoveConfirm"))) return;
+    post({ pages: "all", image: "" }, true);
+  };
   const toggleCleaned = (next: boolean) => post({ on_cleaned: next }, false);
 
   const shown = preview || image;
@@ -231,8 +256,9 @@ export function WatermarkModal({
           </button>
           <button
             type="button"
+            // Empty image = clear this page's stamp (the API accepts it).
             onClick={() => void apply([page?.id ?? ""])}
-            disabled={busy || !image || !page}
+            disabled={busy || !page}
             className="btn btn-ghost px-3 py-2 text-sm"
           >
             <Stamp size={14} />

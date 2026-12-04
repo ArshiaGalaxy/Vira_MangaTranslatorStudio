@@ -1091,6 +1091,11 @@ export default function WorkspacePage() {
           return;
         }
       }
+      // While a dialog is open, workspace shortcuts (page arrows, view keys,
+      // Tab-to-cycle-blocks, Delete) stay out of the way — native focus and
+      // the dialog's own Escape handle the keyboard instead. Undo above
+      // still reaches textareas inside the dialog.
+      if (target?.closest?.("[data-modal]")) return;
       // Tab / Shift+Tab: cycle dialogs. Acts when focus is outside inputs,
       // or inside a panel textarea (the usual "write → Tab → write" flow).
       // IME composing passes through untouched.

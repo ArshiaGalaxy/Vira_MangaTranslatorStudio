@@ -132,6 +132,11 @@ class BurnWatermarkGeometryTests(WatermarkTestBase):
         out = services._burn_watermark(self._white_page(), page)
         self.assertEqual(out.getpixel((88, 88)), WHITE)
 
+    def test_traversal_url_resolves_outside_media_to_nothing(self):
+        page = self.make_page(watermark="/media/../outside.png")
+
+        self.assertIsNone(services._watermark_path(page))
+
     def test_page_without_a_watermark_is_untouched(self):
         page = self.make_page(watermark="")
         source = self._white_page()
@@ -188,6 +193,23 @@ class RenderedExportBurnTests(WatermarkTestBase):
         out = self._run_zip()
 
         self.assertPixel(out, (1056, 656), WHITE)
+
+    def test_export_leaves_the_rendered_cache_unstamped(self):
+        """Exports burn into copies; the on-disk cache must stay clean.
+
+        If a run ever wrote the stamp back to `rendered/page-1.jpg`, the
+        next export would stack a second stamp on top of the first.
+        """
+        rendered_file = (Path(settings.MEDIA_ROOT) / "projects"
+                         / str(self.project.id) / "rendered" / "page-1.jpg")
+        before = rendered_file.read_bytes()
+        self.page.watermark_image = self.write_watermark()
+        self.page.save(update_fields=["watermark_image"])
+
+        self._run_zip()
+
+        self.assertEqual(rendered_file.read_bytes(), before,
+                         "the rendered cache must not be mutated by an export")
 
 
 class CleanZipToggleTests(WatermarkTestBase):
@@ -271,6 +293,13 @@ class WatermarkApiTests(WatermarkTestBase):
 
         self.assertEqual(response.status_code, 400)
 
+    def test_upload_rejects_an_oversized_image(self):
+        response = self._upload(name="big.png",
+                                content=b"x" * (5 * 1024 * 1024 + 1))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("5 MB", response.data["error"])
+
     def test_apply_sets_one_page_only(self):
         url = self._upload().data["url"]
 
@@ -338,6 +367,32 @@ class WatermarkApiTests(WatermarkTestBase):
             format="json")
 
         self.assertEqual(response.status_code, 400)
+
+    def test_apply_rejects_a_traversal_image_url(self):
+        evil = (f"/media/projects/{self.project.id}/watermarks/"
+                "../../../secret.png")
+        response = self.client.post(self.apply_url,
+                                    {"pages": "all", "image": evil},
+                                    format="json")
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_apply_rejects_malformed_page_ids_as_400(self):
+        response = self.client.post(
+            self.apply_url, {"pages": ["not-a-uuid"], "position": "top-left"},
+            format="json")
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejected_request_does_not_half_apply_on_cleaned(self):
+        """Validation runs first — a 400 must not save the toggle anyway."""
+        response = self.client.post(
+            self.apply_url, {"on_cleaned": True, "position": "diagonal"},
+            format="json")
+
+        self.assertEqual(response.status_code, 400)
+        self.project.refresh_from_db()
+        self.assertFalse(self.project.watermark_on_cleaned)
 
     def test_apply_rejects_pages_without_image_or_position(self):
         response = self.client.post(self.apply_url, {"pages": "all"},

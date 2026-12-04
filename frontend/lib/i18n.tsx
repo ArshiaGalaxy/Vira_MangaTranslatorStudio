@@ -498,7 +498,11 @@ export const dict = {
   "ws.watermarkPosition": { en: "Position", fa: "موقعیت" },
   "ws.watermarkApplyPage": { en: "Apply to this page", fa: "اعمال به همین صفحه" },
   "ws.watermarkApplyAll": { en: "Apply to all pages", fa: "اعمال به همه صفحات" },
-  "ws.watermarkRemove": { en: "Remove", fa: "حذف" },
+  "ws.watermarkRemove": { en: "Remove from all pages", fa: "حذف از همه صفحه‌ها" },
+  "ws.watermarkRemoveConfirm": {
+    en: "Remove the watermark from every page of this project?",
+    fa: "واترمارک از همه صفحات این پروژه حذف شود؟",
+  },
   "ws.watermarkCleaned": {
     en: "Also stamp cleaned pages (Clean ZIP)",
     fa: "روی صفحات تمیزشده هم ثبت شود (ZIP تمیز)",

@@ -13,7 +13,7 @@
 use crate::paths::{append_log_line, vira_home_dir};
 use crate::state::{SharedState, UpdateInfo, UpdateState};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
@@ -58,6 +58,9 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
+    /// GitHub's per-asset integrity field, `"sha256:<hex>"` (null on
+    /// releases published before GitHub attached digests).
+    pub digest: Option<String>,
 }
 
 /// The Windows x64 NSIS installer among a release's assets.
@@ -185,6 +188,7 @@ fn check_once(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
         url: installer.url.clone(),
         page: PAGE.to_string(),
         size: installer.size,
+        digest: installer.digest.clone(),
         state: UpdateState::Available,
         pct: 0,
         done: 0,
@@ -202,6 +206,7 @@ fn assets_from(v: &serde_json::Value) -> Vec<Asset> {
                         name: a.get("name")?.as_str()?.to_string(),
                         url: a.get("browser_download_url")?.as_str()?.to_string(),
                         size: a.get("size").and_then(|s| s.as_u64()).unwrap_or(0),
+                        digest: a.get("digest").and_then(|d| d.as_str()).map(str::to_string),
                     })
                 })
                 .collect()
@@ -233,8 +238,18 @@ fn download_run(app: &AppHandle) -> Result<PathBuf, String> {
     if info.size > 0 {
         if let Ok(md) = std::fs::metadata(&dest) {
             if md.len() == info.size {
-                mark_ready(app, info.size);
-                return Ok(dest);
+                match verify_if_present(&dest, info.digest.as_deref()) {
+                    Ok(()) => {
+                        mark_ready(app, info.size);
+                        return Ok(dest);
+                    }
+                    Err(e) => {
+                        // Cached bytes failed the hash: throw them away and
+                        // fall through to a clean download.
+                        append_log_line(&format!("discarding cached installer: {e}"));
+                        let _ = std::fs::remove_file(&dest);
+                    }
+                }
             }
         }
     }
@@ -333,10 +348,61 @@ fn download_run(app: &AppHandle) -> Result<PathBuf, String> {
         ));
     }
 
+    // Integrity gate: nothing is renamed to `.exe` (and later executed by
+    // `run`) unless it matches the digest the release API published.
+    if let Err(e) = verify_if_present(&part, info.digest.as_deref()) {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("{e} — press Download again for a clean retry"));
+    }
+
     std::fs::rename(&part, &dest)
         .map_err(|e| format!("cannot finalise {}: {e}", dest.display()))?;
     mark_ready(app, done);
     Ok(dest)
+}
+
+/// Verify `path` against `digest` when the release published one.
+///
+/// Releases predating GitHub's asset digests carry `digest: null`; those
+/// fall back to TLS + GitHub as the trust root (logged once per attempt).
+fn verify_if_present(path: &Path, digest: Option<&str>) -> Result<(), String> {
+    let Some(digest) = digest else {
+        append_log_line(&format!(
+            "update: {} has no sha256 digest in the release API — integrity relies on TLS",
+            path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+        ));
+        return Ok(());
+    };
+    verify_digest(path, digest)
+}
+
+/// Hash `path` and compare it to a `"sha256:<hex>"` digest.
+fn verify_digest(path: &Path, digest: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    let Some(expected) = digest.strip_prefix("sha256:") else {
+        return Err(format!("unsupported asset digest algorithm: {digest}"));
+    };
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(format!(
+            "installer failed its integrity check (sha256 mismatch: expected {expected}, got {actual})"
+        ));
+    }
+    Ok(())
 }
 
 fn mark_ready(app: &AppHandle, done: u64) {
@@ -450,10 +516,10 @@ mod tests {
     #[test]
     fn picks_the_x64_setup_installer() {
         let assets = vec![
-            Asset { name: "comic_text_mask.onnx".into(), url: "u1".into(), size: 57_312_337 },
-            Asset { name: "Vira_1.0.3_arm64-setup.exe".into(), url: "u2".into(), size: 100 },
-            Asset { name: "Vira_1.0.3_x64.zip".into(), url: "u3".into(), size: 100 },
-            Asset { name: "Vira_1.0.3_x64-setup.exe".into(), url: "u4".into(), size: 138_936_276 },
+            Asset { name: "comic_text_mask.onnx".into(), url: "u1".into(), size: 57_312_337, digest: None },
+            Asset { name: "Vira_1.0.3_arm64-setup.exe".into(), url: "u2".into(), size: 100, digest: None },
+            Asset { name: "Vira_1.0.3_x64.zip".into(), url: "u3".into(), size: 100, digest: None },
+            Asset { name: "Vira_1.0.3_x64-setup.exe".into(), url: "u4".into(), size: 138_936_276, digest: None },
         ];
         let picked = pick_installer(&assets).expect("x64 installer should be found");
         assert_eq!(picked.url, "u4");
@@ -467,6 +533,7 @@ mod tests {
             name: "lama.onnx".into(),
             url: "u".into(),
             size: 10,
+            digest: None,
         }];
         assert!(pick_installer(&assets).is_none());
         // Source archives from "Source code (zip)" style entries.
@@ -474,6 +541,7 @@ mod tests {
             name: "v1.0.3.zip".into(),
             url: "u".into(),
             size: 10,
+            digest: None,
         }];
         assert!(pick_installer(&src).is_none());
     }
@@ -485,5 +553,51 @@ mod tests {
         assert_eq!(pct(1000, 1000), 100);
         assert_eq!(pct(2000, 1000), 100); // never render > 100%
         assert_eq!(pct(123, 0), 0); // unknown total → 0, UI hides the bar
+    }
+
+    #[test]
+    fn parses_asset_digests_from_the_release_api() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"assets":[
+                {"name":"Vira_1.0.3_x64-setup.exe","browser_download_url":"u",
+                 "size":10,"digest":"sha256:cafe"},
+                {"name":"old-setup.exe","browser_download_url":"v",
+                 "size":10,"digest":null}
+            ]}"#,
+        )
+        .expect("fixture parses");
+        let assets = assets_from(&v);
+        assert_eq!(assets[0].digest.as_deref(), Some("sha256:cafe"));
+        assert_eq!(assets[1].digest, None);
+    }
+
+    #[test]
+    fn verifies_the_sha256_digest_of_a_file() {
+        let path = std::env::temp_dir().join("vira-update-digest-test.bin");
+        std::fs::write(&path, b"abc").expect("temp file");
+        // Documented SHA-256 of "abc".
+        const ABC: &str =
+            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_digest(&path, ABC).is_ok());
+        // Hex case must not matter.
+        assert!(verify_digest(
+            &path,
+            "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+        )
+        .is_ok());
+        // Wrong hash → rejected (this is the gate that stops a tampered
+        // installer from ever being renamed and executed).
+        assert!(verify_digest(&path, "sha256:deadbeef").is_err());
+        // A digest in an algorithm we cannot verify must not pass silently.
+        assert!(verify_digest(&path, "md5:abc").is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_missing_digest_falls_back_to_tls_instead_of_failing() {
+        let path = std::env::temp_dir().join("vira-update-nodigest-test.bin");
+        std::fs::write(&path, b"abc").expect("temp file");
+        assert!(verify_if_present(&path, None).is_ok());
+        let _ = std::fs::remove_file(&path);
     }
 }

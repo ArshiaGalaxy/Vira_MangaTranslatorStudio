@@ -91,6 +91,10 @@ pub struct UpdateInfo {
     pub page: String,
     /// Installer size in bytes (0 when GitHub did not report one).
     pub size: u64,
+    /// Asset digest from the release API (`"sha256:<hex>"`), verified
+    /// against the downloaded file before it is ever executed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     pub state: UpdateState,
     pub pct: u8,
     pub done: u64,

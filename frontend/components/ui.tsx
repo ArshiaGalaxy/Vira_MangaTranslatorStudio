@@ -331,6 +331,7 @@ export function Modal({
 
   return (
     <div
+      data-modal=""
       className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
       onClick={onClose}
     >

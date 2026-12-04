@@ -16,6 +16,9 @@ serde_json = "1"
 # HTTPS client for the start-screen update check + installer download.
 # Blocking, tiny, rustls-based — no async runtime needed here.
 ureq = "2"
+# SHA-256 of the downloaded installer, checked against the release API's
+# per-asset digest before the file is ever executed.
+sha2 = "0.10"
 
 [profile.release]
 codegen-units = 1
