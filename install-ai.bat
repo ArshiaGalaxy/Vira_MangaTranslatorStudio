@@ -8,7 +8,7 @@ echo ============================================================
 echo   VIRA TRANSLATOR STUDIO - Optional AI Installer
 echo ============================================================
 echo.
-echo This installs PaddleOCR, PaddlePaddle, PyTorch and LaMa.
+echo This installs PaddleOCR, PaddlePaddle and ONNX Runtime (LaMa inpainting).
 echo The download can be large and may require several gigabytes
 echo of temporary disk space and a stable internet connection.
 echo.

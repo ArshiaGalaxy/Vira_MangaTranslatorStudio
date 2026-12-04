@@ -207,10 +207,52 @@ fn tail(out: &std::process::Output, limit: usize) -> String {
     text
 }
 
-/// Detect whether the AI extras are installed (marker file check; the marker
-/// is written by ai.rs after a successful install).
-pub fn ai_installed(sp: &Path) -> bool {
-    sp.is_dir() && sp.join(MARKER_AI).is_file()
+/// Detect whether the AI extras are installed: the marker file written by
+/// ai.rs after a successful install AND every model listed in the payload's
+/// `requirements-ai-assets.txt` present in the app data models dir.
+///
+/// The model check matters: the marker alone only proves the pip phases ran
+/// once — a deleted (or never-fetched) lama.onnx must not read as
+/// "installed" while the badge claims AI tools are ready.
+pub fn ai_installed(sp: &Path, payload: &Path) -> bool {
+    ai_installed_in(sp, payload, &crate::paths::user_data_dir().join("models"))
+}
+
+fn ai_installed_in(sp: &Path, payload: &Path, models_dir: &Path) -> bool {
+    if !(sp.is_dir() && sp.join(MARKER_AI).is_file()) {
+        return false;
+    }
+    let spec = payload.join("backend").join("requirements-ai-assets.txt");
+    // Fail closed: without the spec we cannot prove the required models are
+    // present, so report not-installed (reinstalling surfaces the cause).
+    let Ok(text) = std::fs::read_to_string(&spec) else {
+        return false;
+    };
+    required_models(&text)
+        .iter()
+        .all(|name| models_dir.join(name).is_file())
+}
+
+/// Model filenames declared by asset-spec lines `url|filename|sha256`
+/// (comments/blank lines skipped — same rules as ai_fetch.py).
+fn required_models(spec_text: &str) -> Vec<String> {
+    spec_text
+        .lines()
+        .filter_map(|raw| {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                return None;
+            }
+            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+            if parts.len() == 3 && parts.iter().all(|p| !p.is_empty()) {
+                Some(parts[1].to_string())
+            } else {
+                // ai_fetch.py fails the install on malformed lines, so a
+                // marker implies the spec parsed cleanly; skip defensively.
+                None
+            }
+        })
+        .collect()
 }
 
 /// Shared emit helper used by long-running orchestrators.
@@ -219,4 +261,123 @@ pub type Shared = Arc<Mutex<SharedState>>;
 pub fn emit(shared: &Shared, ev: Event) {
     let guard = shared.lock().unwrap();
     guard.emit(&ev);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// Fresh empty temp dir per test (removed first so reruns are clean).
+    fn tmp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("vira-runtime-test-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_spec(payload: &Path, body: &str) {
+        fs::create_dir_all(payload.join("backend")).unwrap();
+        fs::write(
+            payload.join("backend").join("requirements-ai-assets.txt"),
+            body,
+        )
+        .unwrap();
+    }
+
+    const LAMA_SPEC: &str = "https://example.com/lama.onnx|lama.onnx|\
+        351e481e287f345b7fbfd026068cfb9ec0c7f24b440e6501458ebe54a833d1a1\n";
+
+    #[test]
+    fn installed_requires_marker_and_model() {
+        let root = tmp("both");
+        let sp = root.join("sp");
+        fs::create_dir_all(&sp).unwrap();
+        fs::write(sp.join(MARKER_AI), "ok").unwrap();
+        let payload = root.join("payload");
+        write_spec(&payload, LAMA_SPEC);
+        let models = root.join("models");
+        fs::create_dir_all(&models).unwrap();
+        fs::write(models.join("lama.onnx"), b"onnx-bytes").unwrap();
+        assert!(ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn marker_without_model_is_not_installed() {
+        // The bug: a deleted (or never-fetched) model must not read as
+        // "installed" just because the pip marker exists.
+        let root = tmp("no-model");
+        let sp = root.join("sp");
+        fs::create_dir_all(&sp).unwrap();
+        fs::write(sp.join(MARKER_AI), "ok").unwrap();
+        let payload = root.join("payload");
+        write_spec(&payload, LAMA_SPEC);
+        let models = root.join("models");
+        fs::create_dir_all(&models).unwrap();
+        assert!(!ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn missing_marker_is_not_installed() {
+        let root = tmp("no-marker");
+        let sp = root.join("sp");
+        fs::create_dir_all(&sp).unwrap();
+        let payload = root.join("payload");
+        write_spec(&payload, LAMA_SPEC);
+        let models = root.join("models");
+        fs::create_dir_all(&models).unwrap();
+        fs::write(models.join("lama.onnx"), b"onnx-bytes").unwrap();
+        assert!(!ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn missing_assets_spec_fails_closed() {
+        // Without the spec we cannot prove which models are required, so
+        // report not-installed instead of trusting the marker alone.
+        let root = tmp("no-spec");
+        let sp = root.join("sp");
+        fs::create_dir_all(&sp).unwrap();
+        fs::write(sp.join(MARKER_AI), "ok").unwrap();
+        let payload = root.join("payload");
+        fs::create_dir_all(payload.join("backend")).unwrap();
+        let models = root.join("models");
+        fs::create_dir_all(&models).unwrap();
+        fs::write(models.join("lama.onnx"), b"onnx-bytes").unwrap();
+        assert!(!ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn empty_assets_spec_means_no_models_required() {
+        let root = tmp("empty-spec");
+        let sp = root.join("sp");
+        fs::create_dir_all(&sp).unwrap();
+        fs::write(sp.join(MARKER_AI), "ok").unwrap();
+        let payload = root.join("payload");
+        write_spec(&payload, "# no models required\n");
+        let models = root.join("models");
+        fs::create_dir_all(&models).unwrap();
+        assert!(ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn every_listed_model_must_exist() {
+        let root = tmp("two-models");
+        let sp = root.join("sp");
+        fs::create_dir_all(&sp).unwrap();
+        fs::write(sp.join(MARKER_AI), "ok").unwrap();
+        let payload = root.join("payload");
+        write_spec(
+            &payload,
+            "https://example.com/a.onnx|model-a.onnx|aaaa\n\
+             https://example.com/b.onnx|model-b.onnx|bbbb\n",
+        );
+        let models = root.join("models");
+        fs::create_dir_all(&models).unwrap();
+        fs::write(models.join("model-a.onnx"), b"onnx-bytes").unwrap();
+        assert!(!ai_installed_in(&sp, &payload, &models));
+        fs::write(models.join("model-b.onnx"), b"onnx-bytes").unwrap();
+        assert!(ai_installed_in(&sp, &payload, &models));
+    }
 }

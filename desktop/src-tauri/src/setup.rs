@@ -113,7 +113,7 @@ pub fn run_bootstrap(app: tauri::AppHandle) {
             {
                 let guard = state.lock().unwrap();
                 *guard.ai_state.lock().unwrap() = AiState::NotInstalled;
-                if runtime::ai_installed(&roots.site_packages) {
+                if runtime::ai_installed(&roots.site_packages, &roots.payload) {
                     *guard.ai_state.lock().unwrap() = AiState::Installed;
                 }
                 guard.emit(&Event::new(Stage::Ready, "Ready — Press Start").progress(100));

@@ -188,6 +188,8 @@ def parse_assets(path):
 
     Unlike wheels, assets are explicit downloads with a pinned SHA-256 —
     used for big model files that are not pip packages (e.g. lama.onnx).
+    A malformed line raises ValueError: silently skipping it would let the
+    install report success while a required model was never fetched.
     """
     assets = []
     with open(path, encoding="utf-8-sig", errors="replace") as fh:
@@ -197,8 +199,7 @@ def parse_assets(path):
                 continue
             parts = [p.strip() for p in line.split("|")]
             if len(parts) != 3 or not all(parts):
-                out("WARN", path, f"skipping malformed asset line: {line[:120]}")
-                continue
+                raise ValueError(f"malformed asset line: {line[:120]}")
             url, filename, sha = parts
             assets.append({
                 "pkg": filename, "version": "", "filename": filename,
@@ -496,6 +497,19 @@ def main():
         out("ERR", "setup", args.requirements, "no name==version pins found")
         return 2
 
+    # Validate the model assets BEFORE any network work: a spec that is
+    # malformed or lists no models must fail the install (exit 2 + ERR
+    # naming the spec file) instead of being skipped — otherwise the
+    # launcher's "installed" badge can light up with the model missing.
+    try:
+        asset_items = parse_assets(args.assets) if args.assets else []
+    except ValueError as e:
+        out("ERR", "setup", args.assets, str(e))
+        return 2
+    if args.assets and not asset_items:
+        out("ERR", "setup", args.assets, "assets spec file lists no models")
+        return 2
+
     items = []
     for pkg, version in pins:
         picked = None
@@ -519,7 +533,8 @@ def main():
             "url": url, "sha256": sha, "size": 0, "dest": args.dest,
         })
 
-    asset_items = parse_assets(args.assets) if args.assets else []
+    # asset_items was already parsed and validated above (before any
+    # network work); just attach destinations and merge with the wheels.
     for it in asset_items:
         it["dest"] = args.asset_dest
     items.extend(asset_items)
