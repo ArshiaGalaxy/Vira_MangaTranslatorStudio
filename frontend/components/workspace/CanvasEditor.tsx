@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { MaskMark, TextBlock } from "@/lib/types";
 import { resizeRectHandle, resizeRotatedHandle } from "@/lib/block-geometry";
@@ -56,6 +56,8 @@ interface Props {
   /** Fitted preview font sizes per block id — parent persists them on commit
       so preview and render agree. Ref-sink only; never triggers re-render. */
   onPreviewSizes?: (sizes: Record<string, number>) => void;
+  /** Watermark overlay shown on top of the page image (proofreading views). */
+  watermark?: { url: string; position: string } | null;
 }
 
 type CropLike = { x1: number; y1: number; x2: number; y2: number };
@@ -79,6 +81,43 @@ const HANDLE_SIGNS: Record<HandleName, { sx: Sign; sy: Sign }> = {
   ne: { sx: 1, sy: -1 }, nw: { sx: -1, sy: -1 }, se: { sx: 1, sy: 1 }, sw: { sx: -1, sy: 1 },
 };
 const HANDLE_NAMES = Object.keys(HANDLE_SIGNS) as HandleName[];
+
+/** Watermark placement that mirrors the backend's burn exactly: 20% of the
+    page width, inset 2%. Percentage *margins* resolve against the
+    container's width on both axes — which is the number the backend uses —
+    while percentage top/bottom would resolve against its height, so the
+    stamp is anchored with margins and centred ones with a transform. */
+function watermarkStyle(position: string): CSSProperties {
+  const [row = "center", col = "center"] = position.split("-");
+  const style: CSSProperties = {
+    position: "absolute",
+    width: "20%",
+    pointerEvents: "none",
+  };
+  const transforms: string[] = [];
+  if (col === "left") {
+    style.left = 0;
+    style.marginLeft = "2%";
+  } else if (col === "right") {
+    style.right = 0;
+    style.marginRight = "2%";
+  } else {
+    style.left = "50%";
+    transforms.push("translateX(-50%)");
+  }
+  if (row === "top") {
+    style.top = 0;
+    style.marginTop = "2%";
+  } else if (row === "bottom") {
+    style.bottom = 0;
+    style.marginBottom = "2%";
+  } else {
+    style.top = "50%";
+    transforms.push("translateY(-50%)");
+  }
+  if (transforms.length) style.transform = transforms.join(" ");
+  return style;
+}
 
 
 export const CanvasEditor = memo(function CanvasEditor({
@@ -106,6 +145,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   cropRect = null,
   onCropRect,
   onPreviewSizes,
+  watermark = null,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
@@ -640,6 +680,21 @@ export const CanvasEditor = memo(function CanvasEditor({
           style={zoom === null ? undefined : { width: (imageWidth || 0) * zoom }}
           draggable={false}
         />
+
+        {/* Watermark overlay: same 20%/2% geometry the export burns in,
+            so the preview is what the PDF/ZIP will contain. Rendered view
+            always shows it; cleaned view only when the project opts in. */}
+        {watermark?.url && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={watermark.url}
+            alt=""
+            aria-hidden="true"
+            style={watermarkStyle(watermark.position)}
+            className="h-auto max-w-none"
+            draggable={false}
+          />
+        )}
 
         {/* Clean-brush marks + live stroke. The SVG viewBox matches image
             pixel space, so strokes stay aligned at any zoom. Root is

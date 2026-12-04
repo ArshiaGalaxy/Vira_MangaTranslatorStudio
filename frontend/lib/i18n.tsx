@@ -491,6 +491,32 @@ export const dict = {
   "ws.cancel": { en: "Cancel", fa: "لغو" },
   "ws.cancelling": { en: "Cancelling…", fa: "در حال لغو…" },
 
+  // Watermark modal (per-page stamp + project cleaned-ZIP toggle)
+  "ws.watermark": { en: "Watermark", fa: "واترمارک" },
+  "ws.watermarkTitle": { en: "Page watermark", fa: "واترمارک صفحه" },
+  "ws.watermarkFile": { en: "Choose image", fa: "انتخاب تصویر" },
+  "ws.watermarkPosition": { en: "Position", fa: "موقعیت" },
+  "ws.watermarkApplyPage": { en: "Apply to this page", fa: "اعمال به همین صفحه" },
+  "ws.watermarkApplyAll": { en: "Apply to all pages", fa: "اعمال به همه صفحات" },
+  "ws.watermarkRemove": { en: "Remove", fa: "حذف" },
+  "ws.watermarkCleaned": {
+    en: "Also stamp cleaned pages (Clean ZIP)",
+    fa: "روی صفحات تمیزشده هم ثبت شود (ZIP تمیز)",
+  },
+  "ws.watermarkHint": {
+    en: "Stamped at 20% of the page width. Rendered exports always include it.",
+    fa: "با ۲۰٪ عرض صفحه ثبت می‌شود. خروجی‌های رندرشده همیشه شامل آن‌اند.",
+  },
+  "ws.posTopLeft": { en: "Top left", fa: "بالا چپ" },
+  "ws.posTopCenter": { en: "Top center", fa: "بالا وسط" },
+  "ws.posTopRight": { en: "Top right", fa: "بالا راست" },
+  "ws.posMidLeft": { en: "Middle left", fa: "وسط چپ" },
+  "ws.posCenter": { en: "Center", fa: "وسط" },
+  "ws.posMidRight": { en: "Middle right", fa: "وسط راست" },
+  "ws.posBottomLeft": { en: "Bottom left", fa: "پایین چپ" },
+  "ws.posBottomCenter": { en: "Bottom center", fa: "پایین وسط" },
+  "ws.posBottomRight": { en: "Bottom right", fa: "پایین راست" },
+
   // Canvas guide modal (opened from the workspace header "?" button)
   "ws.guide": { en: "Guide", fa: "راهنما" },
   "guide.workflow": { en: "Workflow", fa: "گردش کار" },

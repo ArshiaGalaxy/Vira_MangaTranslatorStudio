@@ -19,6 +19,7 @@ export interface ProjectDetail extends Project {
   pdf_file: string;
   cover_pages: number[];
   skip_pages: number[];
+  watermark_on_cleaned: boolean;
   ocr_config: Record<string, unknown>;
   font_config: Record<string, unknown>;
   inpaint_config: Record<string, unknown>;
@@ -38,9 +39,35 @@ export interface Page {
   image_url: string;
   cleaned_image_url: string;
   rendered_image_url: string;
+  watermark_image_url: string;
+  watermark_position: WatermarkPosition;
   block_count: number;
   translated_count: number;
 }
+
+/** The nine grid cells a page watermark can sit in. */
+export type WatermarkPosition =
+  | "top-left"
+  | "top-center"
+  | "top-right"
+  | "mid-left"
+  | "center"
+  | "mid-right"
+  | "bottom-left"
+  | "bottom-center"
+  | "bottom-right";
+
+export const WATERMARK_POSITIONS: WatermarkPosition[] = [
+  "top-left",
+  "top-center",
+  "top-right",
+  "mid-left",
+  "center",
+  "mid-right",
+  "bottom-left",
+  "bottom-center",
+  "bottom-right",
+];
 
 export type BlockType =
   | "dialog"

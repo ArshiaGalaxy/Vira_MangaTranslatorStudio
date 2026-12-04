@@ -22,6 +22,7 @@ import {
   Redo2,
   ScanText,
   SkipForward,
+  Stamp,
   Trash2,
   Undo2,
   X,
@@ -38,6 +39,7 @@ import { CanvasEditor, CanvasTool, CropRect, DEFAULT_BRUSH_WIDTH } from "@/compo
 import { AppendPagesModal } from "@/components/workspace/AppendPagesModal";
 import { BlockPanel } from "@/components/workspace/BlockPanel";
 import { GuideModal } from "@/components/workspace/GuideModal";
+import { WatermarkModal } from "@/components/workspace/WatermarkModal";
 import { ChapterImportModal } from "@/components/workspace/ChapterImportModal";
 
 const OCR_VERSIONS = [
@@ -131,6 +133,7 @@ export default function WorkspacePage() {
   const { job, running, beginJob, cancelJob } = useActiveJob(id);
   const [showLogs, setShowLogs] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [watermarkOpen, setWatermarkOpen] = useState(false);
   const [chapterOpen, setChapterOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Page | null>(null);
   const [deletingPage, setDeletingPage] = useState(false);
@@ -1232,6 +1235,9 @@ export default function WorkspacePage() {
         </div>
 
         <div className="ms-auto flex items-center gap-2">
+          <IconBtn label={t("ws.watermark")} onClick={() => setWatermarkOpen(true)}>
+            <Stamp size={16} />
+          </IconBtn>
           <IconBtn label={t("ws.guide")} onClick={() => setGuideOpen(true)}>
             <HelpCircle size={16} />
           </IconBtn>
@@ -1731,6 +1737,17 @@ export default function WorkspacePage() {
             cropRect={cropRect}
             onCropRect={setCropRect}
             onPreviewSizes={reportPreviewSizes}
+            watermark={
+              // Original view never shows it; cleaned view only when the
+              // project opted in — same rule the export uses.
+              view === "original" || !currentPage?.watermark_image_url ||
+              (view === "cleaned" && !project.watermark_on_cleaned)
+                ? null
+                : {
+                    url: bust(currentPage.watermark_image_url) ?? currentPage.watermark_image_url,
+                    position: currentPage.watermark_position,
+                  }
+            }
           />
           </div>
         </section>
@@ -1757,6 +1774,16 @@ export default function WorkspacePage() {
       </div>
 
       {guideOpen && <GuideModal onClose={() => setGuideOpen(false)} />}
+
+      {watermarkOpen && (
+        <WatermarkModal
+          projectId={id}
+          page={currentPage ?? null}
+          onCleaned={project.watermark_on_cleaned}
+          onClose={() => setWatermarkOpen(false)}
+          onSaved={() => void loadProject()}
+        />
+      )}
 
       {chapterOpen && (
         <ChapterImportModal
