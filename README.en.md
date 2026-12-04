@@ -47,7 +47,12 @@ A full-stack, local-first studio for Persian manga/manhwa translation:
 - 📈 **Manhwa-aware OCR**: vertical scroll pages with cross-page merging
 - 📦 **Multiple exports**: rendered PDF, WebP page ZIP, layered PSD
 - 🖋 **Adjustable typography**: font, size, color, alignment, live preview per block
+- 💧 **Optional watermark**: stamp your own logo onto exported pages — 9-position placement, live preview, auto-burned into PDF/ZIP/PSD (and the clean ZIP)
 - ⚙️ **Settings page**: provider keys, models, OCR parameters, inpainting settings
+
+<img src="docs/images/landing-scroll.gif" alt="Vira landing page tour" width="900">
+
+<sub>A quick tour of the landing page — from the before/after comparison to real output.</sub>
 
 ## ⚙️ Prerequisites
 
