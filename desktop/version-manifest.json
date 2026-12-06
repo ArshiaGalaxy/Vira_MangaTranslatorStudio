@@ -1,11 +1,11 @@
 {
   "version": "1.0.3",
   "download_url": "https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/v1.0.3/Vira_1.0.3_x64-setup.exe",
-  "sha256": "4b6a275a23422532674b4aff0daf663a4648ee64b812ac5f1362952d7e761d5c",
-  "release_notes": "Vira MangaTranslatorStudio 1.0.3 — archive chapter import: you can now open a ZIP or CBZ chapter directly as a new project, or append one to an existing project. Page images are ordered naturally by filename, folders are flattened, junk entries are skipped, and the same 300-page / 20 MB / 500 MB safety limits as link import apply (encrypted or oversized archives are rejected with a clear message).",
-  "published_at": "2026-12-06T11:43:27Z",
+  "sha256": "9d8ba50facd3a30a3cc1c0e5bc833c4dc28692ec1df360ec0c13fd733d55ce8f",
+  "release_notes": "Vira MangaTranslatorStudio 1.0.3 — archive chapter import: you can now open a ZIP or CBZ chapter directly as a new project, or append one to an existing project. Page images are ordered naturally by filename, folders are flattened, junk entries are skipped, and the same 300-page / 20 MB / 500 MB safety limits as link import apply (encrypted or oversized archives are rejected with a clear message). This build also hardens AI installation: PP-OCRv6 is the only OCR model set (prepared and verified before AI is marked installed), AVX is no longer required, and Install AI gained a force-repair mode.",
+  "published_at": "2026-12-06T21:06:36Z",
   "minimum_version": "0.0.0",
   "mandatory": false,
-  "file_size": 139486529,
+  "file_size": 139496511,
   "platform": "windows-x64"
 }
