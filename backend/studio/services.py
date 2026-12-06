@@ -548,12 +548,6 @@ def run_extract(ctx: JobContext) -> dict:
     if std_side:
         from dataclasses import replace
         config = replace(config, ocr=replace(config.ocr, standard_max_side=int(std_side)))
-    ocr_version = params.get("ocr_version")
-    if ocr_version:
-        from dataclasses import replace
-        config = replace(config, ocr=replace(config.ocr, ocr_version=str(ocr_version)))
-        ctx.log(f"OCR version override: {ocr_version}")
-
     project.cover_pages = sorted(covers)
     project.skip_pages = sorted(skip_pages)
     project.status = Project.Status.EXTRACTING

@@ -352,7 +352,6 @@ export const dict = {
   "status.failed": { en: "Failed", fa: "ناموفق" },
 
   "ws.extractPages": { en: "Extract pages", fa: "استخراج صفحات" },
-  "ws.ocrEngine": { en: "OCR engine", fa: "موتور OCR" },
   "ws.provider": { en: "Translation provider", fa: "سرویس ترجمه" },
   "ws.export": { en: "Export", fa: "خروجی" },
   "ws.previewUnavailable": { en: "Preview unavailable", fa: "پیش‌نمایش در دسترس نیست" },

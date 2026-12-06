@@ -226,8 +226,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
         params = {}
         for src, dst in (("covers", "covers"), ("skip_pages", "skip_pages"),
                          ("pdf_type", "pdf_type"),
-                         ("standard_max_side", "standard_max_side"),
-                         ("ocr_version", "ocr_version")):
+                         ("standard_max_side", "standard_max_side")):
             if data.get(src) is not None:
                 params[dst] = data[src]
         return self._start_job(request, project, Job.Kind.EXTRACT, params)

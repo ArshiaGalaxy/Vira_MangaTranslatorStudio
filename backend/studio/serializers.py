@@ -403,6 +403,7 @@ class ExtractParamsSerializer(serializers.Serializer):
     skip_pages = serializers.ListField(child=serializers.IntegerField(), required=False, default=None)
     pdf_type = serializers.ChoiceField(choices=Project.PDFType.choices, required=False)
     standard_max_side = serializers.IntegerField(required=False)
+    # Legacy clients may still send this; it is accepted and ignored.
     ocr_version = serializers.ChoiceField(
         choices=["PP-OCRv6", "PP-OCRv5", "PP-OCRv4", "PP-OCRv3"], required=False
     )

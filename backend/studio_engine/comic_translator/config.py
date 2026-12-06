@@ -202,7 +202,10 @@ def _build_config(raw: dict[str, Any]) -> AppConfig:
             confidence_min=float(ocr_raw.get("confidence_min", 0.5)),
             dbscan_eps=float(ocr_raw.get("dbscan_eps", 2.5)),
             pdf_type=ocr_raw.get("pdf_type", "manga"),
-            ocr_version=ocr_raw.get("ocr_version", "PP-OCRv6"),
+            # PP-OCRv6 is the only supported model set. Ignore a legacy
+            # saved value so an old install can never trigger a v3/v4/v5
+            # model download during Extract.
+            ocr_version="PP-OCRv6",
             ocr_max_side=int(ocr_raw.get("ocr_max_side", 3000)),
             standard_max_side=int(ocr_raw.get("standard_max_side", 3000)),
             max_chunk_height=int(ocr_raw.get("max_chunk_height", 2400)),

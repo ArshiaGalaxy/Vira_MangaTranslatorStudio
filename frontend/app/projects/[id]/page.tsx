@@ -31,7 +31,7 @@ import { api } from "@/lib/api";
 import { Job, MaskMark, Page, ProjectDetail, TextBlock } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import { useToast } from "@/lib/theme";
-import { IconBtn, Modal, SplitButton, StatusBadge } from "@/components/ui";
+import { Btn, IconBtn, Modal, SplitButton, StatusBadge } from "@/components/ui";
 import { parseTranslationText, serializeOcrText, TranslationEntry } from "@/lib/text-transfer";
 import { JobBar, useActiveJob } from "@/components/workspace/JobBar";
 import { useHistory } from "@/components/workspace/useHistory";
@@ -42,12 +42,6 @@ import { GuideModal } from "@/components/workspace/GuideModal";
 import { WatermarkModal } from "@/components/workspace/WatermarkModal";
 import { ChapterImportModal } from "@/components/workspace/ChapterImportModal";
 
-const OCR_VERSIONS = [
-  { value: "PP-OCRv6", label: "PP-OCRv6" },
-  { value: "PP-OCRv5", label: "PP-OCRv5" },
-  { value: "PP-OCRv4", label: "PP-OCRv4" },
-  { value: "PP-OCRv3", label: "PP-OCRv3" },
-] as const;
 const TRANSLATE_PROVIDERS = [
   { value: "openrouter", label: "OpenRouter" },
   { value: "gemini", label: "Gemini" },
@@ -109,7 +103,6 @@ export default function WorkspacePage() {
   // canvas group actions (drag-move, delete-all, style paste).
   const [multiIds, setMultiIds] = useState<string[]>([]);
   const [view, setView] = useState<"original" | "cleaned" | "rendered">("original");
-  const [ocrVersion, setOcrVersion] = useState<string>("PP-OCRv6");
   const [providerName, setProviderName] = useState<string>("openrouter");
   const [exportFormat, setExportFormat] = useState<ExportFormat>("pdf");
   const [cleanZipOpen, setCleanZipOpen] = useState(false);
@@ -1275,27 +1268,22 @@ export default function WorkspacePage() {
 
       <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-line bg-surface p-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {/* Extract pages + OCR engine version */}
-          <SplitButton
-            icon={<ScanText size={14} />}
-            label={t("ws.extractPages")}
-            menuLabel={t("ws.ocrEngine")}
+          {/* Extract pages (PP-OCRv6 is the only engine) */}
+          <Btn
             variant="ghost"
+            className="h-9"
             disabled={running}
-            options={OCR_VERSIONS}
-            value={ocrVersion}
-            onValueChange={setOcrVersion}
             onClick={() =>
               void startAction(
                 `/api/projects/${id}/extract/`,
-                {
-                  pdf_type: project.pdf_type,
-                  ocr_version: ocrVersion,
-                },
+                { pdf_type: project.pdf_type },
                 true, // extract mints new block ids — history can't survive
               )
             }
-          />
+          >
+            <ScanText size={14} />
+            {t("ws.extractPages")}
+          </Btn>
 
           {/* Translate all + provider */}
           <SplitButton

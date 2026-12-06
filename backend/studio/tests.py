@@ -5,6 +5,9 @@ structured-data extraction (JSON-LD / Astro props), the MangaPlus API
 adapter (protobuf), and honest error messages.
 """
 import gzip
+import json
+import os
+import tempfile
 from unittest import mock
 
 from django.core import signing
@@ -290,3 +293,17 @@ class NoImagesErrorTests(SimpleTestCase):
     def test_plain_page_keeps_login_hint(self):
         message = ci.no_images_error("<html><body><p>hello</p></body></html>")
         self.assertIn("No page images found", message)
+
+class OcrVersionNormalizationTests(SimpleTestCase):
+    def test_legacy_ocr_version_in_config_is_ignored(self):
+        from comic_translator.config import load_config
+
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8"
+        ) as f:
+            json.dump({"ocr": {"ocr_version": "PP-OCRv3"}}, f)
+            path = f.name
+        try:
+            self.assertEqual(load_config(path).ocr.ocr_version, "PP-OCRv6")
+        finally:
+            os.unlink(path)

@@ -4,7 +4,7 @@
     "confidence_min": 0.5,
     "dbscan_eps": 1.5,
     "pdf_type": "manga",
-    "ocr_version": "PP-OCRv3",
+    "ocr_version": "PP-OCRv6",
     "ocr_max_side": 3000,
     "standard_max_side": 3000,
     "max_chunk_height": 2400,
