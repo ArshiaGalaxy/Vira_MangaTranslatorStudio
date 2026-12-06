@@ -1,9 +1,7 @@
-import io
 import os
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -40,21 +38,6 @@ class ModelFileTests(SimpleTestCase):
                 ai_warmup.paddlex_models_dir(), Path(r"C:\cache") / "official_models"
             )
 
-
-class AvxAndMainTests(SimpleTestCase):
-    def test_force_no_avx_env_disables_avx(self):
-        with mock.patch.dict(os.environ, {"VIRA_FORCE_NO_AVX": "1"}):
-            self.assertFalse(ai_warmup.avx_available())
-
-    def test_main_reports_avx_missing_before_importing_paddle(self):
-        out = io.StringIO()
-        with mock.patch.dict(os.environ, {"VIRA_FORCE_NO_AVX": "1"}):
-            with redirect_stdout(out):
-                code = ai_warmup.main()
-        self.assertEqual(code, 2)
-        text = out.getvalue()
-        self.assertIn("CHECK avx FAIL", text)
-        self.assertIn("RESULT FAIL avx_missing", text)
 
 class FailureDetailTests(SimpleTestCase):
     def test_model_failure_detail_names_missing_files(self):

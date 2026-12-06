@@ -9,7 +9,6 @@ Exit code 0 on success, 2 on failure.
 
 from __future__ import annotations
 
-import ctypes
 import os
 import sys
 from pathlib import Path
@@ -47,15 +46,6 @@ def _result(code: str = "", detail: str = "") -> None:
         print(f"RESULT FAIL {code} {_one_line(detail)}".rstrip(), flush=True)
     else:
         print("RESULT OK", flush=True)
-
-
-def avx_available() -> bool:
-    if os.environ.get("VIRA_FORCE_NO_AVX"):
-        return False
-    if sys.platform == "win32":
-        # PF_AVX_INSTRUCTIONS_AVAILABLE = 39
-        return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(39))
-    return True
 
 
 def paddlex_models_dir() -> Path:
@@ -109,11 +99,6 @@ def warm_up() -> None:
 
 def main() -> int:
     _configure_stdio()
-    if not avx_available():
-        _check("avx", False, "this CPU does not support AVX")
-        _result("avx_missing", "PaddlePaddle requires a CPU with AVX support")
-        return 2
-    _check("avx", True)
 
     for module in ("paddle", "paddleocr", "onnxruntime"):
         try:
