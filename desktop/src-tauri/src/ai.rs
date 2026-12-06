@@ -44,7 +44,7 @@ pub fn ai_marker_exists(site_packages: &PathBuf) -> bool {
 }
 
 /// Run the AI installation in a worker thread that streams progress events.
-pub fn install_async(app: AppHandle) {
+pub fn install_async(app: AppHandle, force: bool) {
     std::thread::spawn(move || {
         if crate::setup::AI_RUNNING
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -53,18 +53,23 @@ pub fn install_async(app: AppHandle) {
             emit_ev(&app, Event::new(Stage::AiInstall, "AI installation already in progress"));
             return;
         }
-        if let Err((title, detail)) = run_install(&app) {
+        if let Err((title, detail)) = run_install(&app, force) {
             fail(&app, title, detail);
         }
         crate::setup::AI_RUNNING.store(false, Ordering::SeqCst);
     });
 }
 
-fn run_install(app: &AppHandle) -> Result<(), Fail> {
+/// A completed install is a no-op unless the user explicitly asked to repair.
+fn skip_install(installed: bool, force: bool) -> bool {
+    installed && !force
+}
+
+fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
     let state = app.state::<Mutex<SharedState>>();
     {
         let guard = state.lock().unwrap();
-        if *guard.ai_state.lock().unwrap() == AiState::Installed {
+        if skip_install(*guard.ai_state.lock().unwrap() == AiState::Installed, force) {
             return Ok(());
         }
         guard.failed.store(false, Ordering::SeqCst);
@@ -103,6 +108,12 @@ fn run_install(app: &AppHandle) -> Result<(), Fail> {
     let Some(sp) = site_packages else {
         return Err(("Installation setup problem".into(), "Python environment not prepared.".into()));
     };
+    if force {
+        // A repair must re-run the pipeline: with the old marker in place
+        // the AI state would read "installed" even if this attempt fails.
+        let _ = std::fs::remove_file(sp.join(MARKER_AI));
+        append_log_line("AI repair requested — marker cleared");
+    }
     let py = payload.join("runtimes").join("python").join("python.exe");
     if !py.is_file() {
         return Err(("Installation setup problem".into(), "Bundled Python runtime missing.".into()));
@@ -1085,5 +1096,17 @@ mod tests {
             "The PP-OCRv6 OCR models could not be prepared"
         );
         assert_eq!(classify_warmup("something_else", "boom").0, "AI verification failed");
+    }
+
+    #[test]
+    fn installed_without_force_is_a_no_op() {
+        assert!(skip_install(true, false));
+    }
+
+    #[test]
+    fn force_repairs_even_when_marked_installed() {
+        // The bug: a marker from an earlier "success" made Retry do nothing.
+        assert!(!skip_install(true, true));
+        assert!(!skip_install(false, false));
     }
 }

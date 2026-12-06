@@ -191,7 +191,12 @@ async function init() {
     els.installAi.disabled = true;
     els.installAi.textContent = "Installing…";
     clearError();
-    invoke("install_ai");
+    // force: a failed install may still have a marker from an earlier run;
+    // without force the command would no-op instead of repairing.
+    invoke("install_ai", { force: true }).catch((e) => {
+      setAiState("not_installed");
+      setError("Install AI could not start", String(e));
+    });
   });
 
   // Update banner actions.
