@@ -171,6 +171,7 @@ fn run_install(app: &AppHandle) -> Result<(), Fail> {
     phase0_fetch(app, &state, &py, &fetcher, &req, &wheels, &payload, &env)?;
     phase1_pip_download(app, &state, &py, &req, &wheels, &payload, &env)?;
     phase2_offline_install(app, &state, &py, &req, &wheels, &sp, &payload, &env)?;
+    phase3_prepare_and_verify(app, &state, &py, &payload, &env)?;
 
     // Success: marker + snapshot state + a progress(100) event so the
     // launcher switches the button to "AI ready" (see ui/app.js).
@@ -694,7 +695,7 @@ fn phase2_offline_install(
                     .into(),
             );
         });
-        emit_ai(app, "Installing packages… done", Some(99));
+        emit_ai(app, "Installing packages… done", Some(95));
         return Ok(());
     }
     Err(classify_pip(&run.lines))
@@ -792,6 +793,152 @@ fn classify_pip(lines: &[String]) -> Fail {
     }
 }
 
+// ── Phase 3 output: prepare & verify (ai_warmup.py protocol) ─────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WarmupOutcome {
+    Ok,
+    Failed { code: String, detail: String },
+}
+
+/// Parse the `ai_warmup.py` protocol lines: `CHECK <name> OK|FAIL <detail>`
+/// and `RESULT OK|FAIL <code> <detail>`.
+fn parse_warmup(lines: &[String]) -> WarmupOutcome {
+    for line in lines {
+        let Some(rest) = line.trim().strip_prefix("RESULT ") else { continue };
+        if rest.trim() == "OK" {
+            return WarmupOutcome::Ok;
+        }
+        if let Some(fail) = rest.trim().strip_prefix("FAIL ") {
+            let mut parts = fail.splitn(2, char::is_whitespace);
+            let code = parts.next().unwrap_or("unknown").to_string();
+            let detail = parts.next().unwrap_or("").trim().to_string();
+            return WarmupOutcome::Failed { code, detail };
+        }
+    }
+    // The child died before printing RESULT (e.g. a native DLL crash):
+    // fall back to the last failing CHECK line.
+    for line in lines.iter().rev() {
+        let Some(rest) = line.trim().strip_prefix("CHECK ") else { continue };
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or("check");
+        let tail = parts.next().unwrap_or("");
+        if let Some(detail) = tail.strip_prefix("FAIL ") {
+            return WarmupOutcome::Failed {
+                code: format!("{name}_failed"),
+                detail: detail.trim().to_string(),
+            };
+        }
+    }
+    WarmupOutcome::Failed {
+        code: "unknown".into(),
+        detail: lines.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join("\n"),
+    }
+}
+
+/// Map a warmup reason code to the launcher's (headline, detail) error box.
+fn classify_warmup(code: &str, detail: &str) -> Fail {
+    let retry = "Press \"Retry install\" to try again.";
+    match code {
+        "avx_missing" | "avx_failed" => (
+            "This CPU cannot run the OCR engine".into(),
+            "PaddlePaddle requires a CPU with AVX support. Automatic text extraction cannot run on this computer.".into(),
+        ),
+        "paddle_import_failed" => (
+            "The OCR engine could not start on this computer".into(),
+            format!("{detail}\n\n{retry}"),
+        ),
+        "models_missing" | "models_failed" => (
+            "The PP-OCRv6 OCR models could not be prepared".into(),
+            format!("{detail}\n\n{retry}"),
+        ),
+        _ => ("AI verification failed".into(), format!("{detail}\n\n{retry}")),
+    }
+}
+
+/// Persist the OCR health snapshot the studio and diagnostics read.
+fn write_health(status: &str, avx: bool, reason: Option<&str>, detail: Option<&str>) {
+    let path = crate::paths::vira_home_dir().join("ocr-health.json");
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let value = serde_json::json!({
+        "status": status,
+        "avx": avx,
+        "engine": "PP-OCRv6",
+        "reason": reason,
+        "detail": detail,
+        "ai_packages": "installed",
+        "updated_at": crate::paths::humantime_now(),
+    });
+    let _ = std::fs::write(path, value.to_string());
+}
+
+/// Phase 3: warm the PP-OCRv6 models and prove the engine starts, in a child
+/// process (a native paddle crash must not take the launcher down).
+fn phase3_prepare_and_verify(
+    app: &AppHandle,
+    state: &tauri::State<'_, Mutex<SharedState>>,
+    py: &PathBuf,
+    payload: &PathBuf,
+    env: &[(String, String)],
+) -> Result<(), Fail> {
+    ai_update(app, |a| {
+        a.step = 4;
+        clear_file(a);
+        a.comment = Some(
+            "Preparing the PP-OCRv6 models and checking that the OCR engine starts…".into(),
+        );
+    });
+    emit_ai(app, "Preparing PP-OCRv6 models…", Some(96));
+
+    let script = payload.join("backend").join("ai_warmup.py");
+    if !script.is_file() {
+        return Err((
+            "Installation setup problem".into(),
+            "ai_warmup.py missing from the application payload.".into(),
+        ));
+    }
+    let spec = proc::SpawnSpec {
+        program: py.clone(),
+        args: vec![script.to_string_lossy().into_owned()],
+        cwd: payload.clone(),
+        env: env.to_vec(),
+        label: "ai-warmup".into(),
+    };
+    let run = run_proc(app, state, &spec, |app, line| {
+        if line.contains("Creating model:") {
+            ai_update(app, |a| {
+                a.comment = Some("Downloading and verifying the PP-OCRv6 model set…".into());
+            });
+            emit_ai(app, line, Some(97));
+        } else if line.starts_with("CHECK ") {
+            emit_ai(app, line, Some(98));
+        }
+    })?;
+
+    match parse_warmup(&run.lines) {
+        WarmupOutcome::Ok if run.ok => {
+            write_health("ok", true, None, None);
+            ai_update(app, |a| {
+                a.comment = Some(
+                    "The OCR engine is verified and the PP-OCRv6 models are ready.".into(),
+                );
+            });
+            emit_ai(app, "OCR engine verified", Some(99));
+            Ok(())
+        }
+        WarmupOutcome::Failed { code, detail } => {
+            write_health("error", code != "avx_missing", Some(&code), Some(&detail));
+            Err(classify_warmup(&code, &detail))
+        }
+        WarmupOutcome::Ok => {
+            write_health("error", true, Some("unknown"), Some("warmup exited with an error"));
+            Err(classify_warmup("unknown", "The verification process exited with an error."))
+        }
+    }
+}
+
 // ── Process plumbing ─────────────────────────────────────────────────────────
 
 struct ProcRun {
@@ -882,4 +1029,61 @@ fn fail(app: &AppHandle, title: String, detail: String) {
             .error(true),
     );
     *guard.ai_state.lock().unwrap() = AiState::NotInstalled;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(raw: &[&str]) -> Vec<String> {
+        raw.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn warmup_ok_is_ok() {
+        assert_eq!(
+            parse_warmup(&lines(&["CHECK avx OK", "CHECK models OK", "RESULT OK"])),
+            WarmupOutcome::Ok
+        );
+    }
+
+    #[test]
+    fn warmup_failure_carries_the_reason_code() {
+        assert_eq!(
+            parse_warmup(&lines(&[
+                "CHECK avx OK",
+                "CHECK models FAIL download interrupted",
+                "RESULT FAIL models_missing download interrupted",
+            ])),
+            WarmupOutcome::Failed {
+                code: "models_missing".into(),
+                detail: "download interrupted".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn warmup_without_result_falls_back_to_the_last_failing_check() {
+        assert_eq!(
+            parse_warmup(&lines(&["CHECK paddle_import FAIL DLL load failed"])),
+            WarmupOutcome::Failed {
+                code: "paddle_import_failed".into(),
+                detail: "DLL load failed".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn every_reason_code_has_a_specific_headline() {
+        assert_eq!(classify_warmup("avx_missing", "").0, "This CPU cannot run the OCR engine");
+        assert_eq!(
+            classify_warmup("paddle_import_failed", "DLL load failed").0,
+            "The OCR engine could not start on this computer"
+        );
+        assert_eq!(
+            classify_warmup("models_missing", "missing: PP-OCRv6_medium_rec/inference.pdiparams").0,
+            "The PP-OCRv6 OCR models could not be prepared"
+        );
+        assert_eq!(classify_warmup("something_else", "boom").0, "AI verification failed");
+    }
 }

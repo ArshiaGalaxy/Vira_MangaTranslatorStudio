@@ -36,13 +36,14 @@ pub enum AiState {
 
 /// Where the "Install AI" pipeline is, for the launcher's step chips.
 ///
-/// The three steps are what a user can act on: we resolve what to fetch,
-/// we move the bytes, we unpack them locally. Byte counts are only known
-/// during phase 0 (ai_fetch probes every size up front), so `total == 0`
-/// means "unknown — show the file/message instead of a byte bar".
+/// The four steps are what a user can act on: we resolve what to fetch,
+/// we move the bytes, we unpack them locally, and we prove the OCR engine
+/// starts with its models. Byte counts are only known during phase 0
+/// (ai_fetch probes every size up front), so `total == 0` means "unknown —
+/// show the file/message instead of a byte bar".
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct AiProgress {
-    /// Active step, 1..=3. 0 = not started.
+    /// Active step, 1..=4. 0 = not started.
     pub step: u8,
     /// Bytes downloaded so far, including files already on disk.
     pub done: u64,

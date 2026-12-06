@@ -133,7 +133,7 @@ pub fn append_log_line(line: &str) {
     }
 }
 
-fn humantime_now() -> String {
+pub fn humantime_now() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
