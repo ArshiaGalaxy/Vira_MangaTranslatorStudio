@@ -1,8 +1,11 @@
 """Durable page collections; source PDFs are never modified."""
 from contextlib import contextmanager
+import io
 from pathlib import Path
+import re
 import shutil
 import tempfile
+import zipfile
 
 from django.conf import settings
 from django.db import transaction
@@ -18,6 +21,10 @@ APPEND_MAX_IMAGE = 20 * 1024 * 1024
 APPEND_MAX_TOTAL = 500 * 1024 * 1024
 APPEND_FORMATS = ("JPEG", "PNG", "WEBP", "GIF")
 APPEND_MAX_PIXELS = 40_000_000
+
+# Archive (ZIP/CBZ) import bounds: one archive may hold a whole chapter.
+ARCHIVE_MAX_PAGES = 300
+ARCHIVE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 
 CROP_MIN_SIDE = 50
 
@@ -183,6 +190,41 @@ def _shift_pages(project, pos, count):
     project.save(update_fields=["cover_pages", "skip_pages"])
 
 
+def _standardize_image(data, name, index, stage):
+    """Validate one image and write standardized JPG + original into stage.
+
+    Shared by the loose-image and archive imports so both enforce identical
+    format, pixel and decompression-bomb bounds. Raises ValueError with a
+    user-facing message.
+    """
+    import warnings
+    from io import BytesIO
+    from PIL import ImageOps
+
+    ext_of = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(data)) as image:
+                if image.format not in APPEND_FORMATS:
+                    raise ValueError(f"{name}: JPEG, PNG, WEBP or GIF only")
+                if image.width * image.height > APPEND_MAX_PIXELS:
+                    raise ValueError(f"{name}: image is too large")
+                pil_format = image.format
+                image.load()
+                image = ImageOps.exif_transpose(image).convert("RGB")
+                image.thumbnail((4000, 16000), Image.Resampling.LANCZOS)
+                jpg = Path(stage) / f"{index}.jpg"
+                image.save(jpg, quality=95)
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError(f"{name}: not a readable image")
+    opath = Path(stage) / f"{index}_original{ext_of.get(pil_format, '.jpg')}"
+    opath.write_bytes(data)
+    return jpg, opath
+
+
 def prepare_uploaded_images(uploaded):
     """Validate + standardize uploaded image files for append.
 
@@ -190,17 +232,12 @@ def prepare_uploaded_images(uploaded):
     caller owns the temp dir lifetime (consume before it closes). Raises
     ValueError with a user-facing message on any rejection.
     """
-    import warnings
-    from io import BytesIO
-    from PIL import ImageOps
-
     files = list(uploaded)
     if not files or len(files) > APPEND_MAX_FILES:
         raise ValueError(f"Upload 1 to {APPEND_MAX_FILES} images at a time")
     stage = tempfile.TemporaryDirectory()
     jpgs, originals = [], []
     total = 0
-    ext_of = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}
     for index, upload in enumerate(files):
         data = upload.read()
         total += len(data)
@@ -208,30 +245,96 @@ def prepare_uploaded_images(uploaded):
             raise ValueError(f"{upload.name}: image exceeds 20 MB")
         if total > APPEND_MAX_TOTAL:
             raise ValueError("Images exceed 500 MB in total")
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", Image.DecompressionBombWarning)
-                with Image.open(BytesIO(data)) as image:
-                    if image.format not in APPEND_FORMATS:
-                        raise ValueError(f"{upload.name}: JPEG, PNG, WEBP or GIF only")
-                    if image.width * image.height > APPEND_MAX_PIXELS:
-                        raise ValueError(f"{upload.name}: image is too large")
-                    pil_format = image.format
-                    image.load()
-                    image = ImageOps.exif_transpose(image).convert("RGB")
-                    image.thumbnail((4000, 16000), Image.Resampling.LANCZOS)
-                    jpg = Path(stage.name) / f"{index}.jpg"
-                    image.save(jpg, quality=95)
-                    jpgs.append(jpg)
-        except ValueError:
-            raise
-        except Exception:
-            raise ValueError(f"{upload.name}: not a readable image")
-        opath = Path(stage.name) / f"{index}_original{ext_of.get(pil_format, '.jpg')}"
-        opath.write_bytes(data)
-        originals.append(opath)
+        jpg, original = _standardize_image(data, upload.name, index, stage.name)
+        jpgs.append(jpg)
+        originals.append(original)
     # Attach the stage so it survives until the caller is done.
     return jpgs, originals, stage
+
+
+def _natural_key(name):
+    """Filename order with numbers compared as numbers ("2" before "10")."""
+    return [(0, int(part)) if part.isdigit() else (1, part.lower())
+            for part in re.split(r"(\d+)", name)]
+
+
+def _junk_archive_name(name):
+    parts = name.replace("\\", "/").split("/")
+    base = parts[-1]
+    return ("__MACOSX" in parts or base.startswith(".")
+            or base.lower() in ("thumbs.db", "desktop.ini"))
+
+
+def _archive_entries(zf):
+    """Sorted image entries of an archive, with all bounds enforced."""
+    entries = []
+    for info in zf.infolist():
+        if info.is_dir() or _junk_archive_name(info.filename):
+            continue
+        if not info.filename.lower().endswith(ARCHIVE_EXTS):
+            continue
+        if info.flag_bits & 0x1:
+            raise ValueError("Encrypted archives are not supported")
+        entries.append(info)
+    entries.sort(key=lambda info: _natural_key(info.filename))
+    if not entries:
+        raise ValueError("The archive contains no images")
+    if len(entries) > ARCHIVE_MAX_PAGES:
+        raise ValueError(f"Archive has more than {ARCHIVE_MAX_PAGES} pages")
+    total = 0
+    for info in entries:
+        if info.file_size > APPEND_MAX_IMAGE:
+            raise ValueError(f"{info.filename}: image exceeds 20 MB")
+        total += info.file_size
+        if total > APPEND_MAX_TOTAL:
+            raise ValueError("Archive images exceed 500 MB in total")
+    return entries
+
+
+def prepare_archive_images(upload):
+    """Validate + standardize a ZIP/CBZ chapter archive for append.
+
+    Same contract as prepare_uploaded_images for one archive instead of
+    loose images: only real images are kept (in natural filename order,
+    folders flattened), junk entries are ignored, and the same format,
+    size and pixel bounds apply. Raises ValueError for invalid, encrypted
+    or oversized archives.
+    """
+    size = getattr(upload, "size", None)
+    if size is None and isinstance(upload, (bytes, bytearray)):
+        size = len(upload)
+    if size is not None and size > APPEND_MAX_TOTAL:
+        raise ValueError("Archive exceeds 500 MB")
+    source = io.BytesIO(upload) if isinstance(upload, (bytes, bytearray)) else upload
+    try:
+        zf = zipfile.ZipFile(source)
+    except zipfile.BadZipFile:
+        raise ValueError("Not a valid ZIP/CBZ archive") from None
+    stage = tempfile.TemporaryDirectory()
+    try:
+        with zf:
+            jpgs, originals = [], []
+            total = 0
+            for index, info in enumerate(_archive_entries(zf)):
+                with zf.open(info) as handle:
+                    # Cap the actual read too: a lying header must not expand
+                    # past the per-image bound.
+                    data = handle.read(APPEND_MAX_IMAGE + 1)
+                if len(data) > APPEND_MAX_IMAGE:
+                    raise ValueError(f"{info.filename}: image exceeds 20 MB")
+                total += len(data)
+                if total > APPEND_MAX_TOTAL:
+                    raise ValueError("Archive images exceed 500 MB in total")
+                jpg, original = _standardize_image(data, info.filename, index, stage.name)
+                jpgs.append(jpg)
+                originals.append(original)
+        return jpgs, originals, stage
+    except zipfile.BadZipFile:
+        stage.cleanup()
+        raise ValueError("Not a valid ZIP/CBZ archive") from None
+    except Exception:
+        stage.cleanup()
+        raise
 
 
 def crop_page(project, number, x1, y1, x2, y2):

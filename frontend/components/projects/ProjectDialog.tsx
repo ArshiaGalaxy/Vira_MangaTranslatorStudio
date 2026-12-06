@@ -69,6 +69,18 @@ function isPdf(file: File) {
   return file.size > 0 && (file.type === "application/pdf" || (!file.type && /\.pdf$/i.test(file.name)));
 }
 
+function isArchive(file: File) {
+  return file.size > 0 && (/\.(zip|cbz)$/i.test(file.name)
+    || ["application/zip", "application/x-zip-compressed", "application/x-cbz",
+      "application/vnd.comicbook+zip"].includes(file.type));
+}
+
+function isSupported(file: File) {
+  return isPdf(file) || isArchive(file);
+}
+
+const CONVERTIBLE = /\.(pdf|zip|cbz)$/i;
+
 export function CreateProjectDialog({ initialFile, onClose, onCreated }: {
   initialFile: File | null;
   onClose: () => void;
@@ -79,10 +91,10 @@ export function CreateProjectDialog({ initialFile, onClose, onCreated }: {
   const errorId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
   const inFlight = useRef(false);
-  const [file, setFile] = useState<File | null>(initialFile && isPdf(initialFile) ? initialFile : null);
-  const [name, setName] = useState(initialFile && isPdf(initialFile) ? initialFile.name.replace(/\.pdf$/i, "") : "");
+  const [file, setFile] = useState<File | null>(initialFile && isSupported(initialFile) ? initialFile : null);
+  const [name, setName] = useState(initialFile && isSupported(initialFile) ? initialFile.name.replace(CONVERTIBLE, "") : "");
   const [pdfType, setPdfType] = useState("manga");
-  const [fileError, setFileError] = useState(!!initialFile && !isPdf(initialFile));
+  const [fileError, setFileError] = useState(!!initialFile && !isSupported(initialFile));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -113,13 +125,13 @@ export function CreateProjectDialog({ initialFile, onClose, onCreated }: {
   function selectFile(next: File | null) {
     if (!next) return;
     setError("");
-    if (!isPdf(next)) {
+    if (!isSupported(next)) {
       setFileError(true);
       return;
     }
     setFileError(false);
     setFile(next);
-    setName(next.name.replace(/\.pdf$/i, ""));
+    setName(next.name.replace(CONVERTIBLE, ""));
   }
 
   async function discoverImages() {
@@ -176,14 +188,19 @@ export function CreateProjectDialog({ initialFile, onClose, onCreated }: {
     const body = new FormData();
 
     if (activeTab === "file") {
-      body.append("pdf_file", file!);
-      body.append("uses_page_sources", "false");
+      if (isArchive(file!)) {
+        // Pages come from the archive itself; the project starts with no PDF.
+        body.append("uses_page_sources", "true");
+      } else {
+        body.append("pdf_file", file!);
+        body.append("uses_page_sources", "false");
+      }
     } else {
       body.append("uses_page_sources", "true");
       body.append("source_url", chapterUrl.trim());
     }
 
-    body.append("name", name.trim() || (activeTab === "file" ? file!.name.replace(/\.pdf$/i, "") : "Imported Chapter"));
+    body.append("name", name.trim() || (activeTab === "file" ? file!.name.replace(CONVERTIBLE, "") : "Imported Chapter"));
     body.append("pdf_type", pdfType);
     body.append("chapter_id", String(form.get("chapter_id") ?? "").trim());
     inFlight.current = true;
@@ -191,6 +208,32 @@ export function CreateProjectDialog({ initialFile, onClose, onCreated }: {
     setError("");
     try {
       const project = await api.uploadForm<Project>("/api/projects/", body);
+
+      // Archive mode: create the project, then unpack the ZIP/CBZ into pages
+      // before opening, so the workspace never lands on an empty project.
+      if (activeTab === "file" && isArchive(file!)) {
+        setImporting(true);
+        setImportStatus(t("dash.importing"));
+        try {
+          const archiveBody = new FormData();
+          archiveBody.append("archive", file!, file!.name);
+          await api.uploadForm(`/api/projects/${project.id}/pages/append`, archiveBody);
+          const fresh = await api.get<Project>(`/api/projects/${project.id}/`);
+          onCreated(fresh);
+          return;
+        } catch (err: unknown) {
+          // Project already exists (visible after closing) — surface why the
+          // archive import failed so the user can retry from the workspace.
+          const message = err instanceof Error ? err.message : String(err);
+          setError(message || t("dash.uploadError"));
+          inFlight.current = false;
+          setBusy(false);
+          return;
+        } finally {
+          setImporting(false);
+          setImportStatus("");
+        }
+      }
 
       // Link mode: download the selected pages in original quality (server
       // archives originals + standardized JPGs) and wait for the import job
@@ -282,12 +325,12 @@ export function CreateProjectDialog({ initialFile, onClose, onCreated }: {
               >
                 {file ? <FileText size={28} className="mx-auto mb-3 text-primary" /> : <FileUp size={28} className="mx-auto mb-3 text-primary" />}
                 <p className="break-words text-sm font-bold" dir="auto">{file ? file.name : t("dash.dropPdf")}</p>
-                <p className="mt-1 text-xs text-muted">{file ? `${(file.size / 1024 / 1024).toFixed(1)} MB · PDF` : t("dash.pdfOnly")}</p>
+                <p className="mt-1 text-xs text-muted">{file ? `${(file.size / 1024 / 1024).toFixed(1)} MB · ${isArchive(file) ? "ZIP/CBZ" : "PDF"}` : t("dash.pdfOnly")}</p>
                 <input
                   ref={fileRef}
                   id={inputId}
                   type="file"
-                  accept="application/pdf,.pdf"
+                  accept=".pdf,.zip,.cbz,application/pdf,application/zip,application/x-zip-compressed,application/x-cbz"
                   className="sr-only"
                   tabIndex={-1}
                   aria-label={t("dash.file")}

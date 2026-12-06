@@ -1,15 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FileUp, LoaderCircle, X } from "lucide-react";
+import { FileArchive, FileUp, LoaderCircle, X } from "lucide-react";
 import { Modal } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
-const ACCEPT = "image/jpeg,image/png,image/webp,image/gif";
+const ACCEPT = "image/jpeg,image/png,image/webp,image/gif,.zip,.cbz,application/zip,application/x-zip-compressed,application/x-cbz";
 const MAX_FILES = 20;
 const MAX_ONE = 20 * 1024 * 1024;
 const MAX_TOTAL = 500 * 1024 * 1024;
+
+function isArchive(file: File) {
+  return /\.(zip|cbz)$/i.test(file.name)
+    || ["application/zip", "application/x-zip-compressed", "application/x-cbz",
+      "application/vnd.comicbook+zip"].includes(file.type);
+}
 
 export function AppendPagesModal({ projectId, pageNumbers, defaultAfter, onClose, onAppended }: {
   projectId: string;
@@ -21,6 +27,7 @@ export function AppendPagesModal({ projectId, pageNumbers, defaultAfter, onClose
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<File[]>([]);
+  const [archive, setArchive] = useState<File | null>(null);
   const [urls, setUrls] = useState<string[]>([]);
   const [position, setPosition] = useState<string>(
     defaultAfter === null ? "end" : String(defaultAfter),
@@ -34,7 +41,26 @@ export function AppendPagesModal({ projectId, pageNumbers, defaultAfter, onClose
   function addFiles(next: FileList | File[] | null) {
     if (!next || busy) return;
     setError("");
-    const list = [...files, ...Array.from(next)];
+    const incoming = Array.from(next);
+    const archiveFile = incoming.find(isArchive);
+    if (archiveFile) {
+      if (incoming.length > 1) {
+        setError(t("pages.archiveAlone"));
+        return;
+      }
+      if (archiveFile.size === 0 || archiveFile.size > MAX_TOTAL) {
+        setError(t("pages.maxTotal"));
+        return;
+      }
+      // One archive replaces any loose images already chosen.
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      setUrls([]);
+      setFiles([]);
+      setArchive(archiveFile);
+      return;
+    }
+    setArchive(null);
+    const list = [...files, ...incoming];
     const images = list.filter((f) => f.type.startsWith("image/"));
     if (images.length !== list.length) {
       setError(t("pages.imagesOnly"));
@@ -64,12 +90,16 @@ export function AppendPagesModal({ projectId, pageNumbers, defaultAfter, onClose
   }
 
   async function upload() {
-    if (!files.length || busy) return;
+    if ((!files.length && !archive) || busy) return;
     setBusy(true);
     setError("");
     try {
       const body = new FormData();
-      files.forEach((f) => body.append("images", f, f.name));
+      if (archive) {
+        body.append("archive", archive, archive.name);
+      } else {
+        files.forEach((f) => body.append("images", f, f.name));
+      }
       // Backend accepts "start" | "end" | "<page number after which to insert>".
       body.append("position", position === "start" || position === "end" ? position : String(Number(position)));
       const result = await api.uploadForm<{ inserted: number[] }>(
@@ -107,8 +137,27 @@ export function AppendPagesModal({ projectId, pageNumbers, defaultAfter, onClose
       </button>
       {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
 
-      {files.length > 0 && (
+      {archive && (
+        <div className="mt-4 flex items-center gap-3 rounded-lg border border-line bg-surface2/50 px-3 py-2.5">
+          <FileArchive size={18} className="shrink-0 text-primary" />
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold" dir="auto" title={archive.name}>{archive.name}</span>
+          <span className="shrink-0 text-xs text-muted">{(archive.size / 1024 / 1024).toFixed(1)} MB</span>
+          <button
+            type="button"
+            onClick={() => setArchive(null)}
+            disabled={busy}
+            aria-label={t("pages.removeImage")}
+            title={t("pages.removeImage")}
+            className="rounded-md p-1.5 text-muted hover:bg-danger hover:text-white disabled:opacity-50"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {(files.length > 0 || archive) && (
         <>
+          {files.length > 0 && (
           <div className="mt-4 grid max-h-72 grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-4">
             {files.map((f, i) => (
               <div key={`${f.name}-${i}`} className="relative overflow-hidden rounded-lg border border-line">
@@ -128,6 +177,7 @@ export function AppendPagesModal({ projectId, pageNumbers, defaultAfter, onClose
               </div>
             ))}
           </div>
+          )}
 
           <label className="mt-4 block text-sm font-medium">
             <span className="mb-2 block text-xs font-bold uppercase tracking-wider text-muted">
@@ -152,11 +202,11 @@ export function AppendPagesModal({ projectId, pageNumbers, defaultAfter, onClose
           <button
             type="button"
             onClick={() => void upload()}
-            disabled={busy || !files.length}
+            disabled={busy || (!files.length && !archive)}
             className="btn btn-primary mt-4 w-full py-2.5 text-sm"
           >
             {busy ? <LoaderCircle size={15} className="animate-spin" /> : null}
-            {busy ? t("pages.uploading") : t("pages.upload", { count: files.length })}
+            {busy ? t("pages.uploading") : archive ? t("pages.uploadArchive") : t("pages.upload", { count: files.length })}
           </button>
         </>
       )}

@@ -26,7 +26,7 @@ You feed it a PDF: text gets detected, translated to Persian, the original is in
 
 A full-stack, local-first studio for Persian manga/manhwa translation:
 
-1. 📥 Upload an untranslated PDF
+1. 📥 Upload an untranslated PDF, or a ZIP/CBZ chapter archive
 2. 🔍 Every speech-bubble text is auto-detected (OCR)
 3. 🌐 Texts are machine-translated (with an API key) or you type translations by hand
 4. 🎨 The English text is inpainted away and the Persian text is rendered in its place
@@ -41,6 +41,7 @@ A full-stack, local-first studio for Persian manga/manhwa translation:
 ## ✨ Features
 
 - 🖼 **Visual editor**: drag & move boxes, resize from corners, double-click a bubble to type the Persian translation
+- 📥 **Flexible chapter import**: start from a PDF, a chapter link, or a ZIP/CBZ archive (also appendable later) — pages are ordered naturally, junk entries are skipped, and safe size limits apply
 - 💎 **Full RTL UI**: Persian/English switcher, dark/light theme, Mikhak & Vazir fonts
 - 🧠 **Multiple translation providers**: OpenRouter, Gemini, and Custom (any OpenAI-compatible endpoint — even local ones like LM Studio or Ollama)
 - 📊 **Live progress bar**: real-time logs for Extract, Translate and Apply jobs
@@ -74,7 +75,7 @@ A full-stack, local-first studio for Persian manga/manhwa translation:
 
 If you just want to install and use the app on Windows, you need **none** of the prerequisites below:
 
-1. 📥 Download **`Vira_1.0.2_x64-setup.exe`** from [Releases](https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases) and run it.
+1. 📥 Download **`Vira_1.0.3_x64-setup.exe`** from [Releases](https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases) and run it.
 2. ✔ Simple, fast install (~1 minute) — Python, Node and every library are **bundled inside the installer**; dependencies are installed **offline** (no internet needed).
 3. 🔛 After installing, open **Vira** from the Start menu → press **Start** → the studio opens inside the app window itself.
 
@@ -151,7 +152,7 @@ The servers run on the PC; your phone only needs a browser:
 | Step                          | What happens |
 |-------------------------------| -- |
 | 1️⃣ Projects                  |
-| 2️⃣ New project               | Dashboard → drag & drop the PDF, pick **Manhwa** or **Manga**, create the project |
+| 2️⃣ New project               | Dashboard → drag & drop the PDF, ZIP or CBZ, pick **Manhwa** or **Manga**, create the project |
 | 3️⃣ Extract                   | Hit **Extract OCR** — bubbles are detected as you go; un-tick covers/pages you don't want |
 | 4️⃣ Studio                    | In the editor: move boxes, resize, **double-click = type the Persian translation**; right panel: font/size/color/alignment per block |
 | 5️⃣ Auto-translate (optional) | **Auto-translate** for one page or all pages → machine translation via API |

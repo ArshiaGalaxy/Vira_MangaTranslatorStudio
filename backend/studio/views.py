@@ -434,18 +434,28 @@ class PageViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=["post"], url_path="append",
             parser_classes=[MultiPartParser, FormParser])
     def append(self, request, project_pk=None):
-        """Upload local images as new pages: `images[]` files + `position`.
+        """Upload local images or one ZIP/CBZ archive as new pages.
 
+        Send `images[]` files or a single `archive`, plus `position`.
         `position` is "end" (default), "start", or a page number meaning
-        "insert after that page". Synchronous (standardizing ≤20 images takes
-        seconds); 409 while another job runs.
+        "insert after that page". Synchronous; 409 while another job runs.
         """
-        from .page_sources import append_pages, page_mutation, prepare_uploaded_images
+        from .page_sources import (
+            append_pages, page_mutation, prepare_archive_images,
+            prepare_uploaded_images)
         project = get_object_or_404(Project, pk=project_pk)
         raw_position = str(request.data.get("position") or "end").strip().lower()
         uploads = request.FILES.getlist("images")
+        archive = request.FILES.get("archive")
         try:
-            jpgs, originals, stage = prepare_uploaded_images(uploads)
+            if archive is not None:
+                if uploads:
+                    return Response(
+                        {"error": "Send either images or one archive, not both"},
+                        status=400)
+                jpgs, originals, stage = prepare_archive_images(archive)
+            else:
+                jpgs, originals, stage = prepare_uploaded_images(uploads)
         except ValueError as exc:
             return Response({"error": str(exc)}, status=400)
         try:

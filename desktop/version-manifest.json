@@ -1,11 +1,11 @@
 {
-  "version": "1.0.2",
-  "download_url": "https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/v1.0.2/Vira_1.0.2_x64-setup.exe",
-  "sha256": "e260888d92d27f7d1639cc8decaa5535ba91797055a546a9abf0554de2d66034",
-  "release_notes": "Vira MangaTranslatorStudio 1.0.2 — chapter link import upgrade: browser-like requests fix Asura Scans (403) imports, images hidden in JSON-LD/Astro page data are now found, JS-only readers like MangaPlus are supported through their chapter API, page previews are labeled, and import errors now say exactly what went wrong. Plus per-page watermarks (9-position, live preview, burned into PDF/ZIP/PSD), launcher AI-install progress and update banner, and updater/API hardening.",
-  "published_at": "2026-12-04T11:50:07Z",
+  "version": "1.0.3",
+  "download_url": "https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/v1.0.3/Vira_1.0.3_x64-setup.exe",
+  "sha256": "4b6a275a23422532674b4aff0daf663a4648ee64b812ac5f1362952d7e761d5c",
+  "release_notes": "Vira MangaTranslatorStudio 1.0.3 — archive chapter import: you can now open a ZIP or CBZ chapter directly as a new project, or append one to an existing project. Page images are ordered naturally by filename, folders are flattened, junk entries are skipped, and the same 300-page / 20 MB / 500 MB safety limits as link import apply (encrypted or oversized archives are rejected with a clear message).",
+  "published_at": "2026-12-06T11:43:27Z",
   "minimum_version": "0.0.0",
   "mandatory": false,
-  "file_size": 139497427,
+  "file_size": 139486529,
   "platform": "windows-x64"
 }
