@@ -167,29 +167,36 @@ pub fn spawn_tracked(
     if let Some(stdout) = child.stdout.take() {
         let cb = std::sync::Arc::clone(&on_line);
         std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                match line {
-                    Ok(l) => (*cb.lock().unwrap())(format!("[{label}] {l}")),
-                    Err(_) => break,
-                }
-            }
+            drain_lines(stdout, |l| (*cb.lock().unwrap())(format!("[{label}] {l}")));
         });
     }
     let label = spec.label.clone();
     if let Some(stderr) = child.stderr.take() {
         std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines() {
-                match line {
-                    Ok(l) => (*on_line.lock().unwrap())(format!("[{label}:err] {l}")),
-                    Err(_) => break,
-                }
-            }
+            drain_lines(stderr, |l| (*on_line.lock().unwrap())(format!("[{label}:err] {l}")));
         });
     }
 
     Ok(child)
+}
+
+/// Read a child pipe line by line, lossily decoding invalid UTF-8: one bad
+/// byte (a Windows code-page character) must not stop the reader and drop
+/// every later line.
+fn drain_lines<R: std::io::Read>(reader: R, mut sink: impl FnMut(String)) {
+    let mut reader = BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf);
+                sink(line.trim_end_matches(['\r', '\n']).to_string());
+            }
+            Err(_) => break,
+        }
+    }
 }
 
 /// Run a short one-shot command to completion, returning captured output.
@@ -254,4 +261,19 @@ pub fn cleanup_all(state: &Mutex<crate::state::SharedState>) {
     }
     jobobj::terminate_job();
     guard.spawned.lock().unwrap().clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_utf8_does_not_stop_the_reader() {
+        let mut out: Vec<String> = Vec::new();
+        drain_lines(std::io::Cursor::new(b"one\n\xff\xfe\ntwo\n"), |l| out.push(l));
+        assert_eq!(out.len(), 3, "a bad byte must not drop the lines after it");
+        assert_eq!(out[0], "one");
+        assert!(out[1].contains('\u{FFFD}'));
+        assert_eq!(out[2], "two");
+    }
 }

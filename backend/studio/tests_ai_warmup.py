@@ -1,5 +1,7 @@
 import io
 import os
+import subprocess
+import sys
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -53,3 +55,32 @@ class AvxAndMainTests(SimpleTestCase):
         text = out.getvalue()
         self.assertIn("CHECK avx FAIL", text)
         self.assertIn("RESULT FAIL avx_missing", text)
+
+class FailureDetailTests(SimpleTestCase):
+    def test_model_failure_detail_names_missing_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            detail = ai_warmup.model_failure_detail(
+                RuntimeError("download failed"), Path(tmp)
+            )
+        self.assertIn("download failed", detail)
+        self.assertIn("PP-OCRv6_medium_det/inference.json", detail)
+
+
+class EncodingTests(SimpleTestCase):
+    def test_non_ascii_detail_survives_a_cp1252_pipe(self):
+        code = (
+            "import ai_warmup; "
+            "ai_warmup._configure_stdio(); "
+            "ai_warmup._check('models', False, '??? ?? C:\\\\Users\\\\?????')"
+        )
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "cp1252"  # the encoding Windows gives a piped child
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            env=env,
+            cwd=Path(__file__).resolve().parent.parent,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertIn(b"CHECK models FAIL", proc.stdout)
+        self.assertIn("?????".encode("utf-8"), proc.stdout)

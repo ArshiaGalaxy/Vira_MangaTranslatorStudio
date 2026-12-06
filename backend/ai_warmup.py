@@ -27,6 +27,17 @@ def _one_line(text: object, limit: int = 300) -> str:
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
+def _configure_stdio() -> None:
+    """Windows pipes give Python the ANSI code page. A detail outside it
+    (e.g. a Persian user-profile path) would raise inside the error handler
+    and swallow the CHECK/RESULT lines, so force UTF-8 with replacement."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass
+
+
 def _check(name: str, ok: bool, detail: str = "") -> None:
     print(f"CHECK {name} {'OK' if ok else 'FAIL'} {_one_line(detail)}".rstrip(), flush=True)
 
@@ -62,6 +73,20 @@ def missing_model_files(models_dir: Path) -> list[str]:
     return missing
 
 
+def model_failure_detail(exc: BaseException, models_dir: Path) -> str:
+    """One-line failure text that always names the model files still missing.
+
+    PaddleX's download error is often generic ("No model source is
+    available"), so the on-disk check is what tells the user which model
+    failed.
+    """
+    detail = f"{type(exc).__name__}: {exc}"
+    missing = missing_model_files(models_dir)
+    if missing:
+        detail += " | missing: " + ", ".join(missing)
+    return detail
+
+
 def warm_up() -> None:
     import numpy as np
     from paddleocr import PaddleOCR
@@ -83,6 +108,7 @@ def warm_up() -> None:
 
 
 def main() -> int:
+    _configure_stdio()
     if not avx_available():
         _check("avx", False, "this CPU does not support AVX")
         _result("avx_missing", "PaddlePaddle requires a CPU with AVX support")
@@ -101,8 +127,9 @@ def main() -> int:
     try:
         warm_up()
     except Exception as exc:  # noqa: BLE001
-        _check("models", False, exc)
-        _result("models_missing", f"{type(exc).__name__}: {exc}")
+        detail = model_failure_detail(exc, paddlex_models_dir())
+        _check("models", False, detail)
+        _result("models_missing", detail)
         return 2
 
     missing = missing_model_files(paddlex_models_dir())

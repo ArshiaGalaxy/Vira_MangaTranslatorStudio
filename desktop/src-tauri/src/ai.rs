@@ -146,6 +146,10 @@ fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
     let mut env: Vec<(String, String)> = vec![
         ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
         ("PYTHONNOUSERSITE".into(), "1".into()),
+        // The launcher reads child output as UTF-8; Windows pipes would
+        // otherwise give Python the ANSI code page and a non-ANSI detail
+        // could kill the warmup before it prints RESULT.
+        ("PYTHONIOENCODING".into(), "utf-8".into()),
     ];
     if let Some((p, bypass)) = &proxy {
         env.push(("HTTP_PROXY".into(), p.clone()));
@@ -863,7 +867,51 @@ fn classify_warmup(code: &str, detail: &str) -> Fail {
             "The PP-OCRv6 OCR models could not be prepared".into(),
             format!("{detail}\n\n{retry}"),
         ),
-        _ => ("AI verification failed".into(), format!("{detail}\n\n{retry}")),
+        _ => (
+            "The OCR engine could not start on this computer".into(),
+            format!("{detail}\n\n{retry}"),
+        ),
+    }
+}
+
+/// What phase 3 records and decides, kept pure so the marker/health
+/// semantics are testable without a Tauri app handle.
+#[derive(Debug, PartialEq, Eq)]
+struct WarmupDecision {
+    health_status: &'static str,
+    health_avx: bool,
+    health_reason: Option<String>,
+    health_detail: Option<String>,
+    /// `Some` means the marker must NOT be written.
+    failure: Option<Fail>,
+}
+
+fn decide_warmup(outcome: &WarmupOutcome, run_ok: bool) -> WarmupDecision {
+    match outcome {
+        WarmupOutcome::Ok if run_ok => WarmupDecision {
+            health_status: "ok",
+            health_avx: true,
+            health_reason: None,
+            health_detail: None,
+            failure: None,
+        },
+        WarmupOutcome::Failed { code, detail } => WarmupDecision {
+            health_status: "error",
+            health_avx: code != "avx_missing",
+            health_reason: Some(code.clone()),
+            health_detail: Some(detail.clone()),
+            failure: Some(classify_warmup(code, detail)),
+        },
+        WarmupOutcome::Ok => WarmupDecision {
+            health_status: "error",
+            health_avx: true,
+            health_reason: Some("unknown".into()),
+            health_detail: Some("warmup exited with an error".into()),
+            failure: Some(classify_warmup(
+                "unknown",
+                "The verification process exited with an error.",
+            )),
+        },
     }
 }
 
@@ -928,9 +976,15 @@ fn phase3_prepare_and_verify(
         }
     })?;
 
-    match parse_warmup(&run.lines) {
-        WarmupOutcome::Ok if run.ok => {
-            write_health("ok", true, None, None);
+    let decision = decide_warmup(&parse_warmup(&run.lines), run.ok);
+    write_health(
+        decision.health_status,
+        decision.health_avx,
+        decision.health_reason.as_deref(),
+        decision.health_detail.as_deref(),
+    );
+    match decision.failure {
+        None => {
             ai_update(app, |a| {
                 a.comment = Some(
                     "The OCR engine is verified and the PP-OCRv6 models are ready.".into(),
@@ -939,14 +993,7 @@ fn phase3_prepare_and_verify(
             emit_ai(app, "OCR engine verified", Some(99));
             Ok(())
         }
-        WarmupOutcome::Failed { code, detail } => {
-            write_health("error", code != "avx_missing", Some(&code), Some(&detail));
-            Err(classify_warmup(&code, &detail))
-        }
-        WarmupOutcome::Ok => {
-            write_health("error", true, Some("unknown"), Some("warmup exited with an error"));
-            Err(classify_warmup("unknown", "The verification process exited with an error."))
-        }
+        Some(fail) => Err(fail),
     }
 }
 
@@ -1095,7 +1142,48 @@ mod tests {
             classify_warmup("models_missing", "missing: PP-OCRv6_medium_rec/inference.pdiparams").0,
             "The PP-OCRv6 OCR models could not be prepared"
         );
-        assert_eq!(classify_warmup("something_else", "boom").0, "AI verification failed");
+        assert_eq!(classify_warmup("something_else", "boom").0, "The OCR engine could not start on this computer");
+    }
+
+    #[test]
+    fn verified_warmup_is_healthy_and_has_no_failure() {
+        let d = decide_warmup(&WarmupOutcome::Ok, true);
+        assert_eq!(d.health_status, "ok");
+        assert!(d.health_avx);
+        assert!(d.failure.is_none());
+    }
+
+    #[test]
+    fn failed_warmup_records_the_reason_and_blocks_the_marker() {
+        let d = decide_warmup(
+            &WarmupOutcome::Failed {
+                code: "models_missing".into(),
+                detail: "missing: PP-OCRv6_medium_rec/inference.pdiparams".into(),
+            },
+            false,
+        );
+        assert_eq!(d.health_status, "error");
+        assert_eq!(d.health_reason.as_deref(), Some("models_missing"));
+        assert_eq!(
+            d.failure.unwrap().0,
+            "The PP-OCRv6 OCR models could not be prepared"
+        );
+    }
+
+    #[test]
+    fn avx_failure_is_recorded_as_avx_false() {
+        let d = decide_warmup(
+            &WarmupOutcome::Failed { code: "avx_missing".into(), detail: String::new() },
+            false,
+        );
+        assert!(!d.health_avx);
+    }
+
+    #[test]
+    fn ok_result_with_nonzero_exit_is_a_failure() {
+        let d = decide_warmup(&WarmupOutcome::Ok, false);
+        assert_eq!(d.health_status, "error");
+        assert!(d.failure.is_some());
     }
 
     #[test]
