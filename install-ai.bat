@@ -8,7 +8,8 @@ echo ============================================================
 echo   VIRA TRANSLATOR STUDIO - Optional AI Installer
 echo ============================================================
 echo.
-echo This installs PaddleOCR, PaddlePaddle and ONNX Runtime (LaMa inpainting).
+echo This installs PaddleOCR, PaddlePaddle and ONNX Runtime (LaMa inpainting)
+echo and prepares the PP-OCRv6 OCR models.
 echo The download can be large and may require several gigabytes
 echo of temporary disk space and a stable internet connection.
 echo.
@@ -26,6 +27,18 @@ if errorlevel 1 (
     echo.
     echo [X] AI dependency installation failed.
     echo Check your internet connection and available disk space.
+    pause
+    exit /b 1
+)
+
+echo.
+echo Preparing the PP-OCRv6 OCR models and verifying the engine...
+"backend\.venv\Scripts\python.exe" "backend\ai_warmup.py"
+if errorlevel 1 (
+    echo.
+    echo [X] The OCR engine could not be prepared.
+    echo Review the CHECK lines above, fix the problem, then run install-ai.bat again.
+    echo Already-downloaded models and packages are kept.
     pause
     exit /b 1
 )
