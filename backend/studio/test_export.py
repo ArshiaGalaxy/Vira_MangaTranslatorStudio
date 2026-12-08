@@ -216,6 +216,25 @@ class OriginalZipExportTests(TestCase):
             self._run(page_number=1)
         self.assertIn("no PDF", str(ctx.exception))
 
+    def test_scoped_export_gets_a_page_suffix(self):
+        # A scoped export must NOT overwrite the all-pages artifact of the
+        # same kind (same output name otherwise).
+        self._write_source(1, (200, 30, 30))
+        self._write_source(2, (30, 30, 200))
+        self._write_source(3, (30, 200, 30))
+
+        all_result = self._run()  # no page_number -> all pages
+        scoped_result = self._run(page_number=2)
+
+        self.assertIn("My_Project_original.zip", all_result["files"][0]["name"])
+        self.assertEqual(
+            scoped_result["files"][0]["name"], "My_Project_p002_original.zip")
+        # Both files exist side by side.
+        for result in (all_result, scoped_result):
+            path = (Path(settings.MEDIA_ROOT)
+                    / result["files"][0]["url"].removeprefix("/media/"))
+            self.assertTrue(path.exists())
+
 
 class ApplyViewScopeTests(TestCase):
     """`views.apply` forwards the scope and the original-ZIP format."""

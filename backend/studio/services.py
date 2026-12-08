@@ -1002,14 +1002,17 @@ def run_apply(ctx: JobContext) -> dict:
         raise RuntimeError("No pages extracted yet — run extract first")
 
     image_format = params.get("image_format") or "jpg"
+    # Scoped exports get a page suffix so they can't overwrite the
+    # all-pages artifact of the same kind (same output name otherwise).
+    suffix = f"_p{int(page_number):03d}" if page_number is not None else ""
     # Original ZIP: package the untouched source art only.
     if "original_zip" in formats:
-        return _run_original_zip(ctx, project, pages, image_format)
+        return _run_original_zip(ctx, project, pages, image_format, suffix)
 
     # Clean ZIP: package the already-cleaned pages only. No inpainting, no
     # rendering, no translations — this path never touches the pipeline below.
     if "clean_zip" in formats:
-        return _run_clean_zip(ctx, project, pages, image_format)
+        return _run_clean_zip(ctx, project, pages, image_format, suffix)
 
     # Build engine blocks from DB
     pages_map: dict[int, list[tuple[str, EngineBlock]]] = {}
@@ -1117,15 +1120,15 @@ def run_apply(ctx: JobContext) -> dict:
         from comic_translator.pdf import concatenate_pages_vertically, save_webp_zip
 
         combined = concatenate_pages_vertically(output_images)
-        zip_path = outputs_dir / f"{safe_name}_webtoon.zip"
+        zip_path = outputs_dir / f"{safe_name}{suffix}_webtoon.zip"
         save_webp_zip([combined], str(zip_path), quality=95)
         del combined
         rendered_files.append({
-            "name": f"{safe_name}_webtoon.zip (long strip)",
+            "name": f"{safe_name}{suffix}_webtoon.zip (long strip)",
             "url": f"/media/projects/{project.id}/outputs/{zip_path.name}",
         })
     elif "zip" in requested:
-        zip_path = outputs_dir / f"{safe_name}_translated.zip"
+        zip_path = outputs_dir / f"{safe_name}{suffix}_translated.zip"
         save_webp_zip(output_images, str(zip_path), quality=95)
         rendered_files.append({"name": zip_path.name,
                                "url": f"/media/projects/{project.id}/outputs/{zip_path.name}"})
@@ -1175,12 +1178,12 @@ def run_apply(ctx: JobContext) -> dict:
                 chapter_id, config.chapter_id,
                 text_color_rules=getattr(config.typography, "text_color", None),
             ))
-        psd_path = outputs_dir / f"{safe_name}_translated_psd.zip"
+        psd_path = outputs_dir / f"{safe_name}{suffix}_translated_psd.zip"
         save_psd_zip(psd_list, str(psd_path))
         rendered_files.append({"name": psd_path.name,
                                "url": f"/media/projects/{project.id}/outputs/{psd_path.name}"})
     if "pdf" in requested:
-        pdf_path = outputs_dir / f"{safe_name}_translated.pdf"
+        pdf_path = outputs_dir / f"{safe_name}{suffix}_translated.pdf"
         save_pdf(output_images, str(pdf_path), config.ocr.dpi)
         rendered_files.insert(0, {"name": pdf_path.name,
                                   "url": f"/media/projects/{project.id}/outputs/{pdf_path.name}"})
@@ -1193,7 +1196,7 @@ def run_apply(ctx: JobContext) -> dict:
 
 
 def _run_clean_zip(ctx: JobContext, project: Project, pages: list[Page],
-                   image_format: str) -> dict:
+                   image_format: str, suffix: str = "") -> dict:
     """Export the cleaned (text-free) pages as a JPG/WebP ZIP.
 
     Only pages that already have a cleaned image on disk are included —
@@ -1221,7 +1224,7 @@ def _run_clean_zip(ctx: JobContext, project: Project, pages: list[Page],
     outputs_dir = _project_media(project) / "outputs"
     outputs_dir.mkdir(parents=True, exist_ok=True)
     safe_name = re.sub(r"[^\w\-]+", "_", project.name).strip("_") or "output"
-    zip_path = outputs_dir / f"{safe_name}_clean.zip"
+    zip_path = outputs_dir / f"{safe_name}{suffix}_clean.zip"
     save_clean_zip(entries, str(zip_path), image_format)
 
     project.status = Project.Status.DONE
@@ -1235,7 +1238,7 @@ def _run_clean_zip(ctx: JobContext, project: Project, pages: list[Page],
 
 
 def _run_original_zip(ctx: JobContext, project: Project, pages: list[Page],
-                      image_format: str) -> dict:
+                      image_format: str, suffix: str = "") -> dict:
     """Export the untouched source pages as a JPG/WebP ZIP.
 
     Mirrors ``_run_clean_zip`` but packages each page's source image via
@@ -1263,7 +1266,7 @@ def _run_original_zip(ctx: JobContext, project: Project, pages: list[Page],
     outputs_dir = _project_media(project) / "outputs"
     outputs_dir.mkdir(parents=True, exist_ok=True)
     safe_name = re.sub(r"[^\w\-]+", "_", project.name).strip("_") or "output"
-    zip_path = outputs_dir / f"{safe_name}_original.zip"
+    zip_path = outputs_dir / f"{safe_name}{suffix}_original.zip"
     save_clean_zip(entries, str(zip_path), image_format)
 
     project.status = Project.Status.DONE
