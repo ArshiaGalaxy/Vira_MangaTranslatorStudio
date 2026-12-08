@@ -23,7 +23,6 @@ import {
   Copy,
   ScanText,
   Shapes,
-  SkipForward,
   Stamp,
   Trash2,
   Undo2,
@@ -59,6 +58,36 @@ const EXPORT_VARIANT_FORMAT: Record<ExportVariant, string> = {
   cleaned: "clean_zip",
   original: "original_zip",
 };
+
+const GEO_KEYS = ["x1", "y1", "x2", "y2"] as const;
+
+/** Mirror of the backend's block-PATCH transform (views.py): map the stored
+    OCR word boxes from the old bbox onto the patched one (scale around the
+    new top-left; identity ratio = pure translation for moves). Mirrors the
+    backend exactly, including rounding and the degenerate-geometry drop. */
+function shiftTextBoxes(
+  boxes: number[][][],
+  old: Pick<TextBlock, "x1" | "y1" | "x2" | "y2">,
+  patch: Partial<TextBlock>,
+): number[][][] {
+  const nx1 = patch.x1 ?? old.x1;
+  const ny1 = patch.y1 ?? old.y1;
+  const nx2 = patch.x2 ?? old.x2;
+  const ny2 = patch.y2 ?? old.y2;
+  const ow = old.x2 - old.x1;
+  const oh = old.y2 - old.y1;
+  const nw = nx2 - nx1;
+  const nh = ny2 - ny1;
+  if (ow <= 0 || oh <= 0 || nw <= 0 || nh <= 0) return [];
+  const sx = nw / ow;
+  const sy = nh / oh;
+  return boxes.map((poly) =>
+    poly.map(([x, y]) => [
+      Math.round(nx1 + (x - old.x1) * sx),
+      Math.round(ny1 + (y - old.y1) * sy),
+    ]),
+  );
+}
 const RENDERED_FORMATS = [
   { value: "pdf", label: "PDF" },
   { value: "zip", label: "ZIP" },
@@ -106,13 +135,16 @@ export default function WorkspacePage() {
       /* private mode — size still works for this session */
     }
   }, []);
-  // Automatic per-block mask visibility on the original page (default on —
-  // the whole point is seeing what Clean will erase). Persisted.
+  // Mask mode (default OFF): when on, the block boxes hide and the amber
+  // automatic masks show in their place — a pure "what will Clean erase"
+  // view, so masks never need to track drags live. Their positions are
+  // exact because text_boxes shift with every committed move (see
+  // shiftTextBoxes). Persisted.
   const [showAutoMasks, setShowAutoMasks] = useState<boolean>(() => {
     try {
-      return localStorage.getItem("vira.showAutoMasks") !== "0";
+      return localStorage.getItem("vira.showAutoMasks") === "1";
     } catch {
-      return true;
+      return false;
     }
   });
   const toggleAutoMasks = useCallback(() => {
@@ -527,11 +559,11 @@ export default function WorkspacePage() {
   const applyPatch = useCallback(
     (blockId: string, patch: Partial<TextBlock>) => {
       if (!blocksRef.current.some((b) => b.id === blockId)) return;
+      const cur = blocksRef.current.find((b) => b.id === blockId);
       // Live counter: a translation crossing the empty↔filled boundary moves
       // project.translated_count immediately, so the Render gate and the
       // "x/total" readout react to typing without waiting for a job or a
       // refetch. The debounced PATCH refreshes the server-side counts to match.
-      const cur = blocksRef.current.find((b) => b.id === blockId);
       if (cur && typeof patch.translation === "string") {
         const was = cur.translation.trim() !== "";
         const now = patch.translation.trim() !== "";
@@ -543,7 +575,26 @@ export default function WorkspacePage() {
           );
         }
       }
-      setBlocks((bs) => bs.map((b) => (b.id === blockId ? { ...b, ...patch } : b)));
+      // Geometry patches drag the stored OCR word boxes with the box — the
+      // same transform the backend applies on PATCH (scale around the new
+      // top-left; a pure translation for moves). Optimistic and LOCAL only:
+      // the PATCH body carries geometry, and the backend derives the same
+      // shift itself. Without this the auto-mask overlay keeps rendering the
+      // polygons at the block's OLD position until the next refetch.
+      let optimistic: Partial<TextBlock> = {};
+      if (
+        cur &&
+        !("text_boxes" in patch) &&
+        GEO_KEYS.some((k) => k in patch) &&
+        (cur.text_boxes?.length ?? 0) > 0
+      ) {
+        optimistic = {
+          text_boxes: shiftTextBoxes(cur.text_boxes as number[][][], cur, patch),
+        };
+      }
+      setBlocks((bs) =>
+        bs.map((b) => (b.id === blockId ? { ...b, ...patch, ...optimistic } : b)),
+      );
       pendingPatches.current[blockId] = {
         ...pendingPatches.current[blockId],
         ...patch,
@@ -1584,17 +1635,6 @@ export default function WorkspacePage() {
 
               {/* Group 2: block + page actions */}
               <div className="flex min-w-0 flex-wrap items-center gap-1 border-s border-line ps-2">
-                {/* Jump to the next untranslated box (wraps around the page) */}
-                <button
-                  onClick={gotoNextUntranslated}
-                  disabled={!hasUntranslated}
-                  className="btn btn-ghost px-2.5 py-1 text-[11px]"
-                  aria-label={t("ws.nextUntranslated")}
-                  title={t("ws.nextUntranslated")}
-                >
-                  <SkipForward size={12} />
-                  {t("ws.nextUntranslated")}
-                </button>
                 {/* Per-page re-clean: erases translated regions + brush marks.
                     Same untranslated-block confirmation as the project-wide
                     Clean, but counted over this page only. */}

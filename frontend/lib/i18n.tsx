@@ -451,7 +451,7 @@ export const dict = {
   "ws.retry": { en: "Retry", fa: "تلاش دوباره" },
   "ws.reocr": { en: "Re-OCR page", fa: "OCR دوباره صفحه" },
   "ws.deleteBox": { en: "Delete box", fa: "حذف کادر" },
-  "ws.nextUntranslated": { en: "Next untranslated", fa: "بعدی بدون ترجمه" },
+
   "ws.undo": { en: "Undo", fa: "واگرد" },
   "ws.redo": { en: "Redo", fa: "از نو" },
   "ws.brushSize": { en: "Brush size (px)", fa: "اندازه قلم‌مو (پیکسل)" },

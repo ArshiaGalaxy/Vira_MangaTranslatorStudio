@@ -762,10 +762,12 @@ export const CanvasEditor = memo(function CanvasEditor({
             viewBox={`0 0 ${imageWidth || 1} ${imageHeight || 1}`}
             preserveAspectRatio="none"
           >
-            {/* Automatic per-block inpaint masks (visibility only): amber
-                polygons for text_boxes plus a dashed bbox per block — the
-                area Clean will erase. pointer-events stay off: the eraser
-                removes MANUAL marks only, auto masks follow the block. */}
+            {/* Automatic per-block inpaint masks: amber polygons for
+                text_boxes plus a dashed bbox per block — the area Clean will
+                erase. Shown in mask mode (blocks hidden). pointer-events
+                stay off: the eraser removes MANUAL marks only; the polygons
+                shift with every committed move (patchBlockLocal mirrors the
+                backend's PATCH transform). */}
             {showAutoMasks &&
               blocks.map((blk) => (
                 <g key={blk.id}>
@@ -824,6 +826,12 @@ export const CanvasEditor = memo(function CanvasEditor({
         )}
 
       {blocks.map((blk) => {
+        // Mask mode: the amber polygons replace the boxes — the user asked
+        // for a "what will Clean erase" view where the text fields hide, so
+        // the masks never need to track drags live. Nothing block-related
+        // renders at all (boxes, handles, previews) and pointer events fall
+        // through to the canvas.
+        if (showAutoMasks) return null;
         const align =
           blk.alignment === "left"
             ? "left"
