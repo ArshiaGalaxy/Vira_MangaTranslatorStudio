@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { Maximize2, Minimize2, Minus, Plus } from "lucide-react";
 import { MaskMark, TextBlock } from "@/lib/types";
 import { resizeRectHandle, resizeRotatedHandle } from "@/lib/block-geometry";
 import { downsamplePoints, smoothPoints, strokeToPolygon } from "@/lib/stroke";
@@ -149,6 +149,15 @@ export const CanvasEditor = memo(function CanvasEditor({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
+  // The scroll element in state: the wheel-zoom effect must re-attach whenever
+  // the element identity changes (the early return below unmounts it while a
+  // page has no image, and a ref-only dependency would leave the new element
+  // with no listener when imageWidth happens to be unchanged).
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const scrollRefCb = useCallback((el: HTMLDivElement | null) => {
+    canvasScrollRef.current = el;
+    setScrollEl(el);
+  }, []);
   const [drag, setDrag] = useState<DragState>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftText, setDraftText] = useState("");
@@ -229,17 +238,17 @@ export const CanvasEditor = memo(function CanvasEditor({
   brushWidthRef.current = brushWidth;
 
   // Ctrl+wheel zoom anchored at the cursor: a native (non-passive) listener
-  // so preventDefault can stop browser zoom. The pointer position is stored
-  // before React re-renders at the new scale; a layout effect then restores
-  // the same image pixel under the cursor.
-  const zoomAnchorRef = useRef<{ ax: number; ay: number; ex: number; ey: number; ratio: number } | null>(null);
+  // so preventDefault can stop browser zoom. The image rect (not
+  // scrollLeft-derived offsets — they lie while mx-auto centers the content)
+  // and the cursor are captured before React re-renders at the new scale; a
+  // layout effect then pins the same image pixel under the cursor.
+  const zoomAnchorRef = useRef<{ cx: number; cy: number; left: number; top: number; ratio: number } | null>(null);
   useEffect(() => {
-    const el = canvasScrollRef.current;
+    const el = scrollEl;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (!(e.ctrlKey || e.metaKey) || !imageWidth) return;
       e.preventDefault();
-      const cRect = el.getBoundingClientRect();
       const imgRect = containerRef.current?.getBoundingClientRect();
       if (!imgRect || imgRect.width === 0) return;
       const s0 = imgRect.width / imageWidth;
@@ -247,26 +256,53 @@ export const CanvasEditor = memo(function CanvasEditor({
       const s1 = Math.min(8, Math.max(0.1, s0 * factor));
       if (Math.abs(s1 - s0) < 1e-6) return;
       zoomAnchorRef.current = {
-        ax: el.scrollLeft + (e.clientX - cRect.left),
-        ay: el.scrollTop + (e.clientY - cRect.top),
-        ex: e.clientX - cRect.left,
-        ey: e.clientY - cRect.top,
+        cx: e.clientX,
+        cy: e.clientY,
+        left: imgRect.left,
+        top: imgRect.top,
         ratio: s1 / s0,
       };
-      setZoom(s1 / imageWidth);
+      // zoom is the absolute scale (1 = 100%), same units the toolbar
+      // toggle uses — NOT s1/imageWidth, which collapsed the image.
+      setZoom(s1);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [imageWidth]);
+  }, [scrollEl, imageWidth]);
 
   useLayoutEffect(() => {
     const anchor = zoomAnchorRef.current;
     const el = canvasScrollRef.current;
-    if (!anchor || !el) return;
+    const img = containerRef.current;
+    if (!anchor || !el || !img) return;
     zoomAnchorRef.current = null;
-    el.scrollLeft = anchor.ax * anchor.ratio - anchor.ex;
-    el.scrollTop = anchor.ay * anchor.ratio - anchor.ey;
+    const rect = img.getBoundingClientRect();
+    // Pin the image point that was under the cursor: the image edge must
+    // land at cursor - (cursor - oldEdge) * ratio, so scrolling by
+    // (actual - required) is exact regardless of the mx-auto centering.
+    el.scrollLeft += rect.left - (anchor.cx - (anchor.cx - anchor.left) * anchor.ratio);
+    el.scrollTop += rect.top - (anchor.cy - (anchor.cy - anchor.top) * anchor.ratio);
   }, [zoom]);
+
+  // Live fit scale for the zoom readout and the −/+ buttons in Fit mode
+  // (they act on the effective scale zoom ?? fitScale).
+  const [fitScale, setFitScale] = useState(1);
+  useLayoutEffect(() => {
+    const img = containerRef.current;
+    if (!img || !imageWidth) return;
+    const update = () =>
+      setFitScale(img.getBoundingClientRect().width / imageWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(img);
+    return () => ro.disconnect();
+  }, [imageWidth, imageUrl]);
+  const effectiveScale = zoom ?? fitScale;
+  const zoomBy = useCallback((factor: number) => {
+    if (!imageWidth) return;
+    const s0 = zoom ?? fitScale;
+    setZoom(Math.min(8, Math.max(0.1, s0 * factor)));
+  }, [imageWidth, zoom, fitScale]);
 
   // Live brush stroke: points collect into a ref only — the preview paints
   // via rAF straight into the polyline's DOM attribute, so pointermove
@@ -564,32 +600,57 @@ export const CanvasEditor = memo(function CanvasEditor({
 
   return (
     <div className="relative flex min-h-0 w-full flex-col lg:h-full">
-      {/* Zoom control — fit mode offers 100% (arrows out); any zoom level
-          shows the percentage and clicking returns to Fit. Ctrl+wheel and
-          Space-drag do the fine-grained work. */}
-      {zoom === null ? (
+      {/* Zoom controls — −/+ and the percentage act on the effective scale
+          (zoom ?? fit), so they work in Fit mode too; the last button toggles
+          Fit ↔ 100%. Ctrl+wheel and Space-drag do the fine-grained work. */}
+      <div className="absolute end-2 top-2 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-surface/90 p-0.5 backdrop-blur">
         <button
-          onClick={() => setZoom(1)}
-          className="btn btn-ghost absolute end-2 top-2 z-10 h-8 w-8 !rounded-lg p-0"
-          title={t("ws.zoom100")}
-          aria-label={t("ws.zoom100")}
+          onClick={() => zoomBy(1 / 1.15)}
+          disabled={!imageWidth}
+          className="btn btn-ghost h-7 w-7 !rounded-md p-0"
+          title={t("ws.zoomOut")}
+          aria-label={t("ws.zoomOut")}
         >
-          <Maximize2 size={14} />
+          <Minus size={13} />
         </button>
-      ) : (
+        <span
+          className="min-w-10 text-center text-[11px] font-bold tabular-nums text-muted"
+          dir="ltr"
+        >
+          {Math.round(effectiveScale * 100)}%
+        </span>
         <button
-          onClick={() => setZoom(null)}
-          className="btn btn-ghost absolute end-2 top-2 z-10 flex h-8 items-center gap-1.5 !rounded-lg px-2"
-          title={t("ws.zoomFit")}
-          aria-label={t("ws.zoomFit")}
+          onClick={() => zoomBy(1.15)}
+          disabled={!imageWidth}
+          className="btn btn-ghost h-7 w-7 !rounded-md p-0"
+          title={t("ws.zoomIn")}
+          aria-label={t("ws.zoomIn")}
         >
-          <Minimize2 size={14} />
-          <span className="text-[11px] font-bold" dir="ltr">{Math.round(zoom * 100)}%</span>
+          <Plus size={13} />
         </button>
-      )}
+        {zoom === null ? (
+          <button
+            onClick={() => setZoom(1)}
+            className="btn btn-ghost h-7 w-7 !rounded-md p-0"
+            title={t("ws.zoom100")}
+            aria-label={t("ws.zoom100")}
+          >
+            <Maximize2 size={13} />
+          </button>
+        ) : (
+          <button
+            onClick={() => setZoom(null)}
+            className="btn btn-ghost h-7 w-7 !rounded-md p-0"
+            title={t("ws.zoomFit")}
+            aria-label={t("ws.zoomFit")}
+          >
+            <Minimize2 size={13} />
+          </button>
+        )}
+      </div>
 
       <div
-        ref={canvasScrollRef}
+        ref={scrollRefCb}
         className={`relative mx-auto max-h-[75vh] w-full overflow-auto lg:max-h-none lg:min-h-0 lg:flex-1 ${
           drag?.kind === "pan" ? "cursor-grabbing" : spaceHeld ? "cursor-grab" : ""
         }`}

@@ -248,6 +248,8 @@ export const dict = {
   },
   "ws.zoomFit": { en: "Fit", fa: "اندازه پنجره" },
   "ws.zoom100": { en: "Actual size", fa: "اندازه واقعی" },
+  "ws.zoomIn": { en: "Zoom in", fa: "بزرگ‌نمایی" },
+  "ws.zoomOut": { en: "Zoom out", fa: "کوچک‌نمایی" },
   "ws.notFound": {
     en: "Project not found — it may have been deleted.",
     fa: "پروژه پیدا نشد — ممکن است حذف شده باشد.",
