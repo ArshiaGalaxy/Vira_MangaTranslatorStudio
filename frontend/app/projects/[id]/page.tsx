@@ -120,6 +120,12 @@ export default function WorkspacePage() {
   const [exportFormatSel, setExportFormatSel] = useState<string>("pdf");
   const [exportImageFormat, setExportImageFormat] =
     useState<ExportImageFormat>("jpg");
+  // Clean confirmation: how many in-scope blocks have no translation yet.
+  // The answer is deliberately not persisted — the owner wants the question
+  // at every Clean press.
+  const [cleanConfirm, setCleanConfirm] = useState<
+    { scope: "all" | number; untranslated: number } | null
+  >(null);
   const patchTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const pendingPatches = useRef<Record<string, Partial<TextBlock>>>({});
   const lastSaveFailAt = useRef(0);
@@ -1173,11 +1179,12 @@ export default function WorkspacePage() {
   // Pipeline gating: clean → render → export, each step unlocking the next.
   // "Done" is read from the saved artifacts (cleaned/rendered page images),
   // so re-opening a fully processed project keeps every step available.
-  // Clean has nothing to erase when no non-SFX block is translated and no
-  // freehand marks exist — treat it as done so Render/Export don't dead-end.
+  // Any non-SFX block counts as clean work (Clean confirms empty boxes, and
+  // text-but-untranslated ones are always erased) — without this, a project
+  // whose blocks are all untranslated would unlock Render with original text
+  // still baked into the art.
   const cleanHasWork =
-    blocks.some((b) => b.translation.trim() && b.block_type !== "sfx") ||
-    maskMarks.length > 0;
+    blocks.some((b) => b.block_type !== "sfx") || maskMarks.length > 0;
   const cleanDone = pages.some((p) => p.cleaned_image_url) || !cleanHasWork;
   const renderDone = pages.some((p) => p.rendered_image_url);
 
@@ -1302,9 +1309,18 @@ export default function WorkspacePage() {
             }
           />
 
-          {/* Clean (inpaint originals away) */}
+          {/* Clean (inpaint originals away). Blocks without a translation
+              trigger a confirm dialog first — the answer decides whether the
+              completely-empty boxes get erased too. */}
           <button
-            onClick={() => void startAction(`/api/projects/${id}/clean/`, {})}
+            onClick={() => {
+              const untranslated = project.total_blocks - project.translated_count;
+              if (untranslated > 0) {
+                setCleanConfirm({ scope: "all", untranslated });
+                return;
+              }
+              void startAction(`/api/projects/${id}/clean/`, {});
+            }}
             disabled={running || !pages.length}
             className="btn btn-ghost h-9 px-3.5 text-sm"
             title={cleanTitle}
@@ -1506,13 +1522,28 @@ export default function WorkspacePage() {
                   <SkipForward size={12} />
                   {t("ws.nextUntranslated")}
                 </button>
-                {/* Per-page re-clean: erases translated regions + brush marks */}
+                {/* Per-page re-clean: erases translated regions + brush marks.
+                    Same untranslated-block confirmation as the project-wide
+                    Clean, but counted over this page only. */}
                 <button
-                  onClick={() =>
+                  onClick={() => {
+                    const pageBlocks = blocks.filter(
+                      (b) => b.page_number === currentPage?.page_number
+                        && b.block_type !== "sfx",
+                    );
+                    const untranslated =
+                      pageBlocks.filter((b) => !b.translation.trim()).length;
+                    if (untranslated > 0) {
+                      setCleanConfirm({
+                        scope: currentPage?.page_number ?? 1,
+                        untranslated,
+                      });
+                      return;
+                    }
                     void startAction(`/api/projects/${id}/clean/`, {
                       page_number: currentPage?.page_number,
-                    })
-                  }
+                    });
+                  }}
                   disabled={running || !currentPage}
                   className="btn btn-ghost px-2.5 py-1 text-[11px]"
                   title={t("ws.reclean")}
@@ -1823,6 +1854,48 @@ export default function WorkspacePage() {
         </div>
       </Modal>}
 
+      {/* Clean confirmation — blocks without a translation exist. "Yes, all"
+          also erases the completely-empty boxes (include_empty); "No" cleans
+          only the text-carrying ones. The answer is not persisted. */}
+      {cleanConfirm && (
+        <Modal
+          title={t("ws.cleanConfirmTitle")}
+          onClose={() => setCleanConfirm(null)}
+        >
+          <p className="text-sm text-muted" dir="auto">
+            {t("ws.cleanConfirmBody", { count: cleanConfirm.untranslated })}
+          </p>
+          <div className="mt-5 flex justify-end gap-2">
+            <button
+              className="btn btn-ghost px-3.5 py-2 text-sm"
+              onClick={() =>
+                void startAction(
+                  `/api/projects/${id}/clean/`,
+                  cleanConfirm.scope === "all"
+                    ? {}
+                    : { page_number: cleanConfirm.scope },
+                ).then(() => setCleanConfirm(null))
+              }
+            >
+              {t("ws.cleanConfirmNo")}
+            </button>
+            <button
+              className="btn btn-primary px-3.5 py-2 text-sm"
+              onClick={() =>
+                void startAction(
+                  `/api/projects/${id}/clean/`,
+                  cleanConfirm.scope === "all"
+                    ? { include_empty: true }
+                    : { page_number: cleanConfirm.scope, include_empty: true },
+                ).then(() => setCleanConfirm(null))
+              }
+            >
+              {t("ws.cleanConfirmYes")}
+            </button>
+          </div>
+        </Modal>
+      )}
+
       {exportOpen && (
         <Modal title={t("ws.export")} onClose={() => setExportOpen(false)}>
           <div className="space-y-4">
@@ -1922,11 +1995,14 @@ export default function WorkspacePage() {
             )}
 
             <div className="flex justify-end gap-2">
-              <button className="btn btn-ghost" onClick={() => setExportOpen(false)}>
+              <button
+                className="btn btn-ghost px-3.5 py-2 text-sm"
+                onClick={() => setExportOpen(false)}
+              >
                 {t("pages.cancel")}
               </button>
               <button
-                className="btn btn-primary"
+                className="btn btn-primary px-3.5 py-2 text-sm"
                 disabled={running || !exportVariantReady}
                 title={exportVariantReady ? t("ws.export") : exportVariantBlockReason}
                 onClick={() => {

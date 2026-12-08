@@ -1282,7 +1282,8 @@ def _run_original_zip(ctx: JobContext, project: Project, pages: list[Page],
 def _inpaint_pages(ctx: JobContext, project: Project, config,
                    pages, images: list[Image.Image],
                    pages_map: dict, translations: dict[str, str],
-                   progress: tuple[float, float] = (0.05, 0.90)) -> None:
+                   progress: tuple[float, float] = (0.05, 0.90),
+                   include_empty: bool = False) -> None:
     """Inpaint translatable regions in-place in `images`, saving cleaned JPGs."""
     p_start, p_end = progress
     inp = config.inpaint
@@ -1318,13 +1319,20 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
     )
 
     def _page_regions(p) -> list[dict]:
+        # Erase every non-SFX block that carries text (original OCR text OR a
+        # translation — the original complaint) and, only on an explicitly
+        # confirmed Clean, blocks that are completely empty.
         return [b.region for k, b in pages_map.get(p.page_number, [])
-                if translations.get(k, "").strip() and not b.is_sfx]
+                if not b.is_sfx
+                and (b.text.strip() or translations.get(k, "").strip()
+                     or include_empty)]
 
     todo = [(idx, p, img) for idx, (p, img) in enumerate(zip(pages, images))
             if _page_regions(p) or mask_regions.get(p.page_number)]
     if not todo:
-        ctx.log("No translated regions or marks to clean")
+        ctx.log("nothing to erase — marking cleaned as original")
+        for idx, p, img in zip(range(len(pages)), pages, images):
+            _save_page_jpg(project, p.page_number, img, subdir="cleaned")
         return
 
     for n, (idx, p, img) in enumerate(todo):
@@ -1395,7 +1403,9 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
                     f"({type(e).__name__}: {e}) — color fill fallback")
             draw = ImageDraw.Draw(images[idx])
             for k, b in pages_map.get(p.page_number, []):
-                if translations.get(k, "").strip() and not b.is_sfx:
+                if not b.is_sfx and (b.text.strip()
+                                     or translations.get(k, "").strip()
+                                     or include_empty):
                     erase_region(draw, b.x1, b.y1, b.x2, b.y2,
                                  image=images[idx], text_boxes=b.text_boxes,
                                  inpaint_config=config.inpaint)
@@ -1544,10 +1554,14 @@ def _mask_regions_by_page(project: Project,
 
 
 def run_clean(ctx: JobContext) -> dict:
-    """Inpaint original text away (no rendering). Params: page_number?"""
+    """Inpaint original text away (no rendering).
+
+    Params: page_number?, include_empty? (erase completely-empty blocks too)
+    """
     project: Project = ctx.job.project
     params = ctx.job.params or {}
     page_number = params.get("page_number")
+    include_empty = bool(params.get("include_empty", False))
 
     project.status = Project.Status.APPLYING
     project.error_message = ""
@@ -1574,7 +1588,8 @@ def run_clean(ctx: JobContext) -> dict:
             ctx.log(f"Page {p.page_number} rendered fresh from PDF")
         images.append(img)
 
-    _inpaint_pages(ctx, project, config, pages, images, pages_map, translations)
+    _inpaint_pages(ctx, project, config, pages, images, pages_map, translations,
+                   include_empty=include_empty)
 
     media_root = Path(settings.MEDIA_ROOT)
     cleaned = [
@@ -1637,8 +1652,11 @@ def run_render_text(ctx: JobContext) -> dict:
             img = engine_render_page(project.pdf_file.path, p.page_number,
                                      config.ocr.dpi)
         draw = ImageDraw.Draw(img)
+        # Empty boxes are erased only through an explicitly confirmed Clean —
+        # this render fallback stays at include_empty=False.
         for k, b in pages_map.get(p.page_number, []):
-            if translations.get(k, "").strip() and not b.is_sfx:
+            if not b.is_sfx and (b.text.strip()
+                                 or translations.get(k, "").strip()):
                 erase_region(draw, b.x1, b.y1, b.x2, b.y2,
                              image=img, text_boxes=b.text_boxes,
                              inpaint_config=config.inpaint)

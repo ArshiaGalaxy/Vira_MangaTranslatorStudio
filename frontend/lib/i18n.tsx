@@ -387,6 +387,22 @@ export const dict = {
   "ws.translateAll": { en: "Translate all", fa: "ترجمه همه" },
   "ws.clean": { en: "Clean", fa: "پاکسازی" },
   "ws.render": { en: "Render text", fa: "رندر متن" },
+  "ws.cleanConfirmTitle": {
+    en: "Blocks without a translation",
+    fa: "بلوک‌های بدون ترجمه",
+  },
+  "ws.cleanConfirmBody": {
+    en: "{count} block(s) have no translation yet. Erase them too?",
+    fa: "{count} بلوک ترجمه ندارند. آن‌ها هم پاک شوند؟",
+  },
+  "ws.cleanConfirmYes": {
+    en: "Yes, all of them",
+    fa: "بله، همه",
+  },
+  "ws.cleanConfirmNo": {
+    en: "No, only translated ones",
+    fa: "خیر، فقط ترجمه‌شده‌ها",
+  },
   "ws.needExtract": { en: "Extract pages first", fa: "اول صفحات را استخراج کنید" },
   "ws.needClean": { en: "Clean pages first", fa: "اول صفحات را پاکسازی کنید" },
   "ws.needTranslate": { en: "Translate blocks first", fa: "اول بلوک‌ها را ترجمه کنید" },

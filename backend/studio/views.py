@@ -146,6 +146,15 @@ class ProjectViewSet(viewsets.ModelViewSet):
         except (TypeError, ValueError):
             raise BadRequest("page_number must be an integer")
 
+    @staticmethod
+    def _opt_bool(request, key: str, default: bool = False) -> bool:
+        raw = (request.data or {}).get(key)
+        if raw is None or raw == "":
+            return default
+        if isinstance(raw, bool):
+            return raw
+        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
     def get_serializer_class(self):
         if self.action == "list":
             return ProjectListSerializer
@@ -249,7 +258,9 @@ class ProjectViewSet(viewsets.ModelViewSet):
         project = self.get_object()
         page_number = self._opt_page_number(request)
         return self._start_job(request, project, Job.Kind.CLEAN,
-                               {"page_number": page_number})
+                               {"page_number": page_number,
+                                "include_empty":
+                                    self._opt_bool(request, "include_empty")})
 
     @action(detail=True, methods=["post"], url_path="preview-layout")
     def preview_layout(self, request, pk=None):
