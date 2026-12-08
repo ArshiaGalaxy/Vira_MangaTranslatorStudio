@@ -9,11 +9,9 @@ import { useI18n } from "@/lib/i18n";
 import { usePreviewLayout } from "./usePreviewLayout";
 
 // Editor tuning knobs (image-pixel space).
-const MIN_BLOCK_W = 20; // smallest box accepted when drawing a new block
-const MIN_BLOCK_H = 14;
 const RESIZE_MIN = 10; // min size while resizing an existing block
-const DRAFT_START_W = 120; // initial draft rect on double-click
-const DRAFT_START_H = 50;
+const NEW_BLOCK_W = 120; // double-click on empty canvas creates this size
+const NEW_BLOCK_H = 50;
 export const DEFAULT_BRUSH_WIDTH = 28; // clean-brush stroke width (image px)
 const MARK_MIN_DIST = 3; // min distance between collected stroke points
 const MARK_ERASE_PAD = 10; // bbox tolerance when erasing marks
@@ -168,9 +166,6 @@ export const CanvasEditor = memo(function CanvasEditor({
   // image is capped into the viewport). Ctrl+wheel zooms; the toolbar
   // button toggles 100% ↔ Fit.
   const [zoom, setZoom] = useState<number | null>(null);
-  const [draftRect, setDraftRect] = useState<
-    { x1: number; y1: number; x2: number; y2: number } | null
-  >(null);
   const { t } = useI18n();
 
   // Handlers are captured in refs so the window-listener effect below can
@@ -405,7 +400,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   }, []);
 
   useEffect(() => {
-    if (!drag && !draftRect) return;
+    if (!drag) return;
 
     function onMove(e: PointerEvent) {
       if (drag) {
@@ -498,11 +493,6 @@ export const CanvasEditor = memo(function CanvasEditor({
             applyPendingGeo();
           });
         }
-      } else if (draftRect) {
-        const p = toImageCoords(e.clientX, e.clientY);
-        setDraftRect((r) =>
-          r ? { ...r, x2: Math.max(r.x1 + 12, p.x), y2: Math.max(r.y1 + 12, p.y) } : r,
-        );
       }
     }
 
@@ -547,12 +537,6 @@ export const CanvasEditor = memo(function CanvasEditor({
         // Land the final position synchronously before clearing drag state.
         applyPendingGeo();
         setDrag(null);
-      } else if (draftRect) {
-        const r = draftRect;
-        setDraftRect(null);
-        if (r.x2 - r.x1 > MIN_BLOCK_W && r.y2 - r.y1 > MIN_BLOCK_H) {
-          handlersRef.current.onAddBlock(r.x1, r.y1, r.x2, r.y2);
-        }
       }
     }
 
@@ -569,7 +553,7 @@ export const CanvasEditor = memo(function CanvasEditor({
         strokeFrameRef.current = null;
       }
     };
-  }, [drag, draftRect, imageWidth, imageHeight, toImageCoords, applyPendingGeo, eraseAt, paintStrokePreview]);
+  }, [drag, imageWidth, imageHeight, toImageCoords, applyPendingGeo, eraseAt, paintStrokePreview]);
 
   // Committing a translation also persists the preview's fitted font size
   // (via onTranslationCommit in the parent), so the size the user sees on
@@ -716,12 +700,15 @@ export const CanvasEditor = memo(function CanvasEditor({
           if (readOnly || tool !== "select") return;
           if ((e.target as HTMLElement).closest(".block-box")) return;
           const p = toImageCoords(e.clientX, e.clientY);
-          setDraftRect({
-            x1: p.x,
-            y1: p.y,
-            x2: p.x + DRAFT_START_W,
-            y2: p.y + DRAFT_START_H,
-          });
+          // One double-click = one created, selected block — no draft phase,
+          // no auto-opening text editor (owner decision). Clamped so the box
+          // fits inside the image; it can be moved/resized right away.
+          handlersRef.current.onAddBlock(
+            p.x,
+            p.y,
+            Math.min(p.x + NEW_BLOCK_W, imageWidth),
+            Math.min(p.y + NEW_BLOCK_H, imageHeight),
+          );
         }}
       >
         {/* True aspect: h-auto overrides the height attribute so the image
@@ -943,18 +930,6 @@ export const CanvasEditor = memo(function CanvasEditor({
         </div>
         );
       })}
-
-      {draftRect && (
-        <div
-          className="pointer-events-none absolute rounded-md border-2 border-dashed border-primary bg-primary/15"
-          style={{
-            left: `${(draftRect.x1 / (imageWidth || 1)) * 100}%`,
-            top: `${(draftRect.y1 / (imageHeight || 1)) * 100}%`,
-            width: `${((draftRect.x2 - draftRect.x1) / (imageWidth || 1)) * 100}%`,
-            height: `${((draftRect.y2 - draftRect.y1) / (imageHeight || 1)) * 100}%`,
-          }}
-        />
-      )}
 
       {/* Marquee box-selection overlay */}
       {marqueeRect && (
