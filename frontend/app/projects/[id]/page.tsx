@@ -20,6 +20,7 @@ import {
   Plus,
   RefreshCw,
   Redo2,
+  Copy,
   ScanText,
   Shapes,
   SkipForward,
@@ -34,6 +35,7 @@ import { useI18n } from "@/lib/i18n";
 import { useToast } from "@/lib/theme";
 import { Btn, IconBtn, Modal, SplitButton, StatusBadge } from "@/components/ui";
 import { parseTranslationText, serializeOcrText, TranslationEntry } from "@/lib/text-transfer";
+import { TRANSLATION_PROMPT } from "@/lib/translation-prompt";
 import { JobBar, useActiveJob } from "@/components/workspace/JobBar";
 import { useHistory } from "@/components/workspace/useHistory";
 import { CanvasEditor, CanvasTool, CropRect, DEFAULT_BRUSH_WIDTH } from "@/components/workspace/CanvasEditor";
@@ -966,6 +968,40 @@ export default function WorkspacePage() {
     URL.revokeObjectURL(url);
     toast.push(t("toast.downloadStarted"), "info");
   }, [id, scopeBlocks, transferScope, currentPage, toast, t]);
+
+  // Copy the LLM prompt: async clipboard where available, execCommand
+  // fallback when it rejects (desktop webview / permission denied) — the
+  // fallback must run on rejection, not only when the API is missing.
+  const copyTranslationPrompt = useCallback(async () => {
+    const legacyCopy = () => {
+      const ta = document.createElement("textarea");
+      ta.value = TRANSLATION_PROMPT;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch {
+        ok = false;
+      }
+      ta.remove();
+      return ok;
+    };
+    let ok = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(TRANSLATION_PROMPT);
+        ok = true;
+      } catch {
+        ok = legacyCopy();
+      }
+    } else {
+      ok = legacyCopy();
+    }
+    toast.push(ok ? t("toast.promptCopied") : t("toast.copyFailed"), ok ? "success" : "error");
+  }, [toast, t]);
 
   const invalidatePreview = useCallback(() => {
     setTransferPreview(null);
@@ -2098,6 +2134,33 @@ export default function WorkspacePage() {
               <FileDown size={14} />
               {t("transfer.export")}
             </button>
+
+            {/* Ready-made LLM prompt: copy it next to the exported JSON and
+                paste both into any chatbot (manual flow by design — the app
+                never calls an LLM itself). The prompt body stays English. */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-muted">
+                  {t("transfer.promptTitle")}
+                </span>
+                <button
+                  onClick={() => void copyTranslationPrompt()}
+                  className="btn btn-ghost px-3 py-1.5 text-xs"
+                  title={t("transfer.promptCopy")}
+                >
+                  <Copy size={13} />
+                  {t("transfer.promptCopy")}
+                </button>
+              </div>
+              <textarea
+                readOnly
+                value={TRANSLATION_PROMPT}
+                rows={8}
+                dir="ltr"
+                className="w-full rounded-lg border border-line bg-surface2/60 p-3 font-mono text-xs leading-relaxed text-muted"
+                onFocus={(e) => e.currentTarget.select()}
+              />
+            </div>
 
             <label className="block space-y-2 text-sm font-medium">
               <span>{t("transfer.upload")}</span>

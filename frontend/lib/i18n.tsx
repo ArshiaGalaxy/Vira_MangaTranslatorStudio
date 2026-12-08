@@ -362,6 +362,13 @@ export const dict = {
   "ws.previewUnavailable": { en: "Preview unavailable", fa: "پیش‌نمایش در دسترس نیست" },
   "transfer.title": { en: "OCR text / translations", fa: "متن OCR / ترجمه‌ها" },
   "transfer.export": { en: "Export originals & translations (.json)", fa: "خروجی متن اصلی و ترجمه‌ها (.json)" },
+  "transfer.promptTitle": {
+    en: "Translation prompt for external LLMs",
+    fa: "پرامپت ترجمه برای چت‌بات‌های بیرونی",
+  },
+  "transfer.promptCopy": { en: "Copy", fa: "کپی" },
+  "toast.promptCopied": { en: "Copied", fa: "کپی شد" },
+  "toast.copyFailed": { en: "Copy failed", fa: "کپی ناموفق بود" },
   "transfer.upload": { en: "Upload translation file (.json)", fa: "بارگذاری فایل ترجمه (.json)" },
   "transfer.readFailed": { en: "Could not read this file. Try again or paste its contents below.", fa: "خواندن فایل ناموفق بود. دوباره تلاش کنید یا محتوای آن را در کادر زیر بچسبانید." },
   "transfer.import": { en: "Import translations", fa: "ورود ترجمه‌ها" },
