@@ -14,6 +14,7 @@ import {
   HelpCircle,
   Link2,
   Languages,
+  LayoutGrid,
   MousePointer2,
   Paintbrush,
   PenTool,
@@ -96,7 +97,8 @@ export default function WorkspacePage() {
     }
   }, []);
   const [selectedPage, setSelectedPage] = useState(1);
-  const railRef = useRef<HTMLDivElement>(null);
+  const [pagesOpen, setPagesOpen] = useState(false);
+  const pagesGridRef = useRef<HTMLDivElement>(null);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   // Extra selected ids beyond the primary selection (Shift+click, marquee).
   // The primary id drives the panel/N-key/Tab flows; `multiIds` only adds
@@ -365,12 +367,14 @@ export default function WorkspacePage() {
     }
   }, [pages, currentPage]);
 
-  // Keep the selected thumbnail visible (vertical rail + horizontal strip).
+  // Bring the current page's thumbnail into view when the page-list modal
+  // opens (this replaces the rail's scroll effect, which the rail took with it).
   useEffect(() => {
-    railRef.current
+    if (!pagesOpen) return;
+    pagesGridRef.current
       ?.querySelector(`[data-page="${selectedPage}"]`)
-      ?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
-  }, [selectedPage, pages.length]);
+      ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [pagesOpen, selectedPage]);
 
   const eraseMarkLocal = useCallback((markId: string) => {
     setMaskMarks((ms) => ms.filter((m) => m.id !== markId));
@@ -1331,6 +1335,20 @@ export default function WorkspacePage() {
 
         </div>
         <div className="ms-auto flex flex-wrap items-center gap-2 border-s border-line ps-2">
+          {/* Page position (moved from the removed rail) */}
+          <span className="whitespace-nowrap px-1 text-[11px] font-bold text-muted">
+            {t("ws.page")} {currentPage ? pages.indexOf(currentPage) + 1 : "-"}/{pages.length || "-"}
+          </span>
+          {/* Page list — opens the thumbnail modal */}
+          <button
+            onClick={() => setPagesOpen(true)}
+            className="btn btn-ghost h-9 px-3.5 text-sm"
+            title={t("ws.pages")}
+            aria-label={t("ws.pages")}
+          >
+            <LayoutGrid size={14} />
+            {t("ws.pages")}
+          </button>
           <button
             onClick={() => setChapterOpen(true)}
             disabled={running}
@@ -1406,110 +1424,7 @@ export default function WorkspacePage() {
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[88px_minmax(0,1fr)_minmax(320px,360px)] xl:grid-cols-[104px_minmax(0,1fr)_380px]">
-        {/* Page rail — horizontal filmstrip below lg, vertical rail at lg+ */}
-        <aside className="group/rail flex min-h-0 min-w-0 flex-col rounded-xl border border-line bg-surface p-2 max-lg:order-first">
-          {/* Jump controls (lg+ only; the filmstrip scrolls instead) */}
-          <div className="mb-2 hidden items-center justify-between gap-2 lg:flex">
-            <span className="whitespace-nowrap text-[11px] font-bold text-muted">
-              {t("ws.page")} {currentPage ? pages.indexOf(currentPage) + 1 : "-"}/{pages.length || "-"}
-            </span>
-            <button
-              onClick={() => setAppendOpen(true)}
-              disabled={running}
-              className="btn btn-ghost p-1.5"
-              title={t("pages.addPages")}
-              aria-label={t("pages.addPages")}
-            >
-              <Plus size={13} />
-            </button>
-          </div>
-          <div
-            ref={railRef}
-            className="flex flex-1 gap-2 max-h-full overflow-y-auto max-lg:overflow-x-auto p-1 max-lg:pb-1 lg:min-h-0 lg:flex-col"
-          >
-            {pages.map((p) => (
-              <div
-                key={p.id}
-                className="relative w-20 shrink-0 lg:w-full"
-              >
-              <button
-                data-page={p.page_number}
-                onClick={() => setSelectedPage(p.page_number)}
-                title={`${t("ws.page")} ${p.page_number}`}
-                className={`relative block w-full overflow-hidden rounded-lg ring-2 transition-all ${
-                  p.page_number === selectedPage
-                    ? "ring-primary"
-                    : "ring-transparent opacity-65 hover:opacity-100"
-                }`}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={bust(p.image_url)}
-                  width={p.width}
-                  height={p.height}
-                  alt={`p${p.page_number}`}
-                  className="w-full"
-                  loading="lazy"
-                />
-                <span className="absolute start-0 top-0 ltr:rounded-br-lg rtl:rounded-bl-lg bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                  {p.page_number}
-                </span>
-                {p.block_count > 0 && (
-                  <span
-                    className={`absolute bottom-0 end-0 ltr:rounded-tl-lg rtl:rounded-tr-lg bg-black/70 px-1.5 py-0.5 text-[10px] font-bold ${
-                      p.translated_count === p.block_count
-                        ? "text-success"
-                        : "text-white"
-                    }`}
-                  >
-                    {p.translated_count}/{p.block_count}
-                  </span>
-                )}
-                {/* Pipeline state dots: cleaned (sky) + rendered (emerald) */}
-                {(p.cleaned_image_url || p.rendered_image_url) && (
-                  <span className="absolute bottom-0 start-0 flex items-center gap-1 bg-black/70 px-1.5 py-1 ltr:rounded-tr-lg rtl:rounded-tl-lg">
-                    {p.cleaned_image_url && (
-                      <span
-                        title={t("ws.cleaned")}
-                        className="h-1.5 w-1.5 rounded-full bg-sky-400"
-                      />
-                    )}
-                    {p.rendered_image_url && (
-                      <span
-                        title={t("ws.rendered")}
-                        className="h-1.5 w-1.5 rounded-full bg-emerald-400"
-                      />
-                    )}
-                  </span>
-                )}
-              </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); setDeleteTarget(p); }}
-                  title={t("pages.delete")}
-                  aria-label={`${t("pages.delete")} ${p.page_number}`}
-                  disabled={running || deletingPage}
-                  className="absolute top-1 end-1 z-10 rounded-md bg-black/70 p-1 text-white/80 transition-opacity hover:text-danger focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 [@media(hover:hover)]:opacity-0 group-hover/rail:opacity-100"
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))}
-            {pages.length === 0 && (
-              <p className="p-2 text-center text-[11px] text-faint">{t("ws.noPages")}</p>
-            )}
-          </div>
-          {/* Mobile: rail header is lg-only, so expose Add pages here */}
-          <button
-            onClick={() => setAppendOpen(true)}
-            disabled={running}
-            className="btn btn-ghost mt-2 w-full py-1.5 text-[11px] lg:hidden"
-          >
-            <Plus size={13} />
-            {t("pages.addPages")}
-          </button>
-        </aside>
-
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)] xl:grid-cols-[minmax(0,1fr)_380px]">
         {/* Canvas */}
         <section className="flex min-h-0 min-w-0 flex-col rounded-xl border border-line bg-surface">
           <div className="shrink-0 border-b border-line p-2 text-xs text-muted">
@@ -1698,7 +1613,7 @@ export default function WorkspacePage() {
             </div>
           </div>
 
-          <div className="min-h-0 min-w-0 flex-1 overflow-auto rounded-b-xl bg-base p-3 lg:p-4">
+          <div className="min-h-0 min-w-0 flex-1 overflow-auto rounded-b-xl bg-base p-3 lg:overflow-hidden lg:p-4">
           <CanvasEditor
             projectId={id}
             revision={project.updated_at}
@@ -1785,6 +1700,103 @@ export default function WorkspacePage() {
           onImport={(job) => { clearHistory(); beginJob(job); void loadProject(); }}
           beforeImport={() => flushPendingPatches(true)}
         />
+      )}
+
+      {/* Page-list modal — replaces the removed rail. Rendered before
+          AppendPagesModal / the delete confirm so those stack on top of it. */}
+      {pagesOpen && (
+        <Modal
+          title={t("ws.pages")}
+          onClose={() => setPagesOpen(false)}
+          headerExtra={
+            <button
+              onClick={() => setAppendOpen(true)}
+              disabled={running}
+              className="btn btn-ghost h-8 w-8 p-0"
+              title={t("pages.addPages")}
+              aria-label={t("pages.addPages")}
+            >
+              <Plus size={15} />
+            </button>
+          }
+        >
+          <div ref={pagesGridRef} className="max-h-[65vh] overflow-y-auto pe-1">
+            <div className="grid justify-center gap-3 [grid-template-columns:repeat(auto-fill,112px)]">
+              {pages.map((p) => (
+                <div key={p.id} className="group relative h-[160px] w-[112px]">
+                  <button
+                    data-page={p.page_number}
+                    onClick={() => {
+                      setSelectedPage(p.page_number);
+                      setPagesOpen(false);
+                    }}
+                    title={`${t("ws.page")} ${p.page_number}`}
+                    className={`relative block h-full w-full overflow-hidden rounded-lg bg-black ring-2 transition-all ${
+                      p.page_number === selectedPage
+                        ? "ring-primary"
+                        : "ring-transparent opacity-65 hover:opacity-100"
+                    }`}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={bust(p.image_url)}
+                      width={p.width}
+                      height={p.height}
+                      alt={`p${p.page_number}`}
+                      className="h-full w-full object-contain"
+                      loading="lazy"
+                    />
+                    <span className="absolute start-0 top-0 ltr:rounded-br-lg rtl:rounded-bl-lg bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      {p.page_number}
+                    </span>
+                    {p.block_count > 0 && (
+                      <span
+                        className={`absolute bottom-0 end-0 ltr:rounded-tl-lg rtl:rounded-tr-lg bg-black/70 px-1.5 py-0.5 text-[10px] font-bold ${
+                          p.translated_count === p.block_count
+                            ? "text-success"
+                            : "text-white"
+                        }`}
+                      >
+                        {p.translated_count}/{p.block_count}
+                      </span>
+                    )}
+                    {/* Pipeline state dots: cleaned (sky) + rendered (emerald) */}
+                    {(p.cleaned_image_url || p.rendered_image_url) && (
+                      <span className="absolute bottom-0 start-0 flex items-center gap-1 bg-black/70 px-1.5 py-1 ltr:rounded-tr-lg rtl:rounded-tl-lg">
+                        {p.cleaned_image_url && (
+                          <span
+                            title={t("ws.cleaned")}
+                            className="h-1.5 w-1.5 rounded-full bg-sky-400"
+                          />
+                        )}
+                        {p.rendered_image_url && (
+                          <span
+                            title={t("ws.rendered")}
+                            className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                          />
+                        )}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setDeleteTarget(p); }}
+                    title={t("pages.delete")}
+                    aria-label={`${t("pages.delete")} ${p.page_number}`}
+                    disabled={running || deletingPage}
+                    className="absolute top-1 end-1 z-10 rounded-md bg-black/70 p-1 text-white/80 transition-opacity hover:text-danger focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-40 [@media(hover:hover)]:opacity-0 group-hover:opacity-100"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+              {pages.length === 0 && (
+                <p className="col-span-full p-2 text-center text-[11px] text-faint">
+                  {t("ws.noPages")}
+                </p>
+              )}
+            </div>
+          </div>
+        </Modal>
       )}
 
       {appendOpen && (

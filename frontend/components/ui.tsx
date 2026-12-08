@@ -315,11 +315,14 @@ export function Modal({
   onClose,
   children,
   wide = false,
+  headerExtra,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
+  /** Rendered in the header between the title and the close button. */
+  headerExtra?: ReactNode;
 }) {
   const { t } = useI18n();
 
@@ -339,11 +342,14 @@ export function Modal({
         className={`card anim-pop w-full ${wide ? "max-w-lg" : "max-w-md"} p-6`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-4 flex items-center justify-between gap-2">
           <h3 className="text-lg font-extrabold">{title}</h3>
-          <IconBtn label={t("common.close")} onClick={onClose}>
-            <X size={16} />
-          </IconBtn>
+          <div className="flex shrink-0 items-center gap-2">
+            {headerExtra}
+            <IconBtn label={t("common.close")} onClick={onClose}>
+              <X size={16} />
+            </IconBtn>
+          </div>
         </div>
         {children}
       </div>

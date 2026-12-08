@@ -563,7 +563,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   }
 
   return (
-    <div className="relative w-full">
+    <div className="relative flex min-h-0 w-full flex-col lg:h-full">
       {/* Zoom control — fit mode offers 100% (arrows out); any zoom level
           shows the percentage and clicking returns to Fit. Ctrl+wheel and
           Space-drag do the fine-grained work. */}
@@ -590,7 +590,7 @@ export const CanvasEditor = memo(function CanvasEditor({
 
       <div
         ref={canvasScrollRef}
-        className={`relative mx-auto max-h-[75vh] w-full overflow-auto ${
+        className={`relative mx-auto max-h-[75vh] w-full overflow-auto lg:max-h-none lg:min-h-0 lg:flex-1 ${
           drag?.kind === "pan" ? "cursor-grabbing" : spaceHeld ? "cursor-grab" : ""
         }`}
         onPointerDown={(e) => {

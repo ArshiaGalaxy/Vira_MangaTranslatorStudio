@@ -484,6 +484,7 @@ export const dict = {
   "ws.noPages": { en: "No pages yet", fa: "هنوز صفحه‌ای نیست" },
   "ws.noBlocks": { en: "No blocks on this page.", fa: "این صفحه بلوکی ندارد." },
   "ws.page": { en: "Page", fa: "صفحه" },
+  "ws.pages": { en: "Pages", fa: "فهرست صفحات" },
   "ws.exportsReady": { en: "Exports ready:", fa: "خروجی‌ها آماده:" },
   "ws.log": { en: "log", fa: "لاگ" },
   "ws.hideLog": { en: "hide", fa: "پنهان" },
