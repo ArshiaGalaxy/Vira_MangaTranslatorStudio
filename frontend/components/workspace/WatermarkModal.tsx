@@ -28,12 +28,25 @@ const POSITION_KEYS = {
   "bottom-right": "ws.posBottomRight",
 } as const satisfies Record<WatermarkPosition, string>;
 
-/** Park the little dot in the corner its cell stands for. */
+/** Physical grid placement for a picker cell. The grid auto-flows
+    right-to-left under dir="rtl", which made the clicked corner differ from
+    the stored value — so every cell is placed explicitly from its value. */
+function gridPlace(position: WatermarkPosition): CSSProperties {
+  const [row = "center", col = "center"] = position.split("-");
+  return {
+    gridRow: row === "top" ? 1 : row === "bottom" ? 3 : 2,
+    gridColumn: col === "left" ? 1 : col === "right" ? 3 : 2,
+  };
+}
+
+/** Park the little dot in the corner its cell stands for — physical CSS
+    only (logical start/end would flip under dir="rtl"; the block axis is
+    unaffected, so start/end stay fine for rows). */
 function dotAlign(position: WatermarkPosition): CSSProperties {
   const [row = "center", col = "center"] = position.split("-");
   return {
     justifySelf:
-      col === "left" ? "start" : col === "right" ? "end" : "center",
+      col === "left" ? "left" : col === "right" ? "right" : "center",
     alignSelf:
       row === "top" ? "start" : row === "bottom" ? "end" : "center",
   };
@@ -196,8 +209,14 @@ export function WatermarkModal({
           <span className="mb-2 block text-xs font-bold uppercase tracking-wider text-muted">
             {t("ws.watermarkPosition")}
           </span>
+          {/* The 3x3 picker is a spatial control: forced LTR so both the
+              auto-flow and the explicit grid lines are physical (in RTL the
+              first column line sits at the right edge, which is exactly how
+              "click bottom-right, store bottom-left" happened). Labels stay
+              localized; only the geometry is pinned. */}
           <div
             role="group"
+            dir="ltr"
             aria-label={t("ws.watermarkPosition")}
             className="grid w-40 grid-cols-3 gap-1.5"
           >
@@ -211,6 +230,7 @@ export function WatermarkModal({
                   aria-pressed={active}
                   aria-label={t(POSITION_KEYS[pos])}
                   title={t(POSITION_KEYS[pos])}
+                  style={gridPlace(pos)}
                   className={`grid h-9 place-items-center rounded-lg border transition-colors ${
                     active
                       ? "border-primary bg-primary/15 text-primary"
