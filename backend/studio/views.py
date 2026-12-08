@@ -290,6 +290,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
             "chapter_id": v.get("chapter_id", "") or "",
             "formats": v.get("formats") or ["pdf"],
             "image_format": v.get("image_format") or "jpg",
+            "page_number": self._opt_page_number(request),
         }
         return self._start_job(request, project, Job.Kind.APPLY, params)
 

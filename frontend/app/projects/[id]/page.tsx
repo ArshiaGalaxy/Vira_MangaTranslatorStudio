@@ -6,7 +6,6 @@ import { useParams, useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Brush,
-  CheckCheck,
   Crop,
   Download,
   Eraser,
@@ -48,8 +47,16 @@ const TRANSLATE_PROVIDERS = [
   { value: "gemini", label: "Gemini" },
   { value: "custom", label: "Custom" },
 ] as const;
-type ExportFormat = "pdf" | "zip" | "psd" | "clean_zip";
-const EXPORT_FORMATS = [
+type ExportScope = "all" | "current";
+type ExportVariant = "rendered" | "cleaned" | "original";
+type ExportImageFormat = "jpg" | "webp";
+/** Backend `formats` value for each variant's default format. */
+const EXPORT_VARIANT_FORMAT: Record<ExportVariant, string> = {
+  rendered: "pdf",
+  cleaned: "clean_zip",
+  original: "original_zip",
+};
+const RENDERED_FORMATS = [
   { value: "pdf", label: "PDF" },
   { value: "zip", label: "ZIP" },
   { value: "psd", label: "PSD" },
@@ -106,8 +113,13 @@ export default function WorkspacePage() {
   const [multiIds, setMultiIds] = useState<string[]>([]);
   const [view, setView] = useState<"original" | "cleaned" | "rendered">("original");
   const [providerName, setProviderName] = useState<string>("openrouter");
-  const [exportFormat, setExportFormat] = useState<ExportFormat>("pdf");
-  const [cleanZipOpen, setCleanZipOpen] = useState(false);
+  const [exportScope, setExportScope] = useState<ExportScope>("all");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportVariant, setExportVariant] =
+    useState<ExportVariant>("rendered");
+  const [exportFormatSel, setExportFormatSel] = useState<string>("pdf");
+  const [exportImageFormat, setExportImageFormat] =
+    useState<ExportImageFormat>("jpg");
   const patchTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const pendingPatches = useRef<Record<string, Partial<TextBlock>>>({});
   const lastSaveFailAt = useRef(0);
@@ -136,9 +148,6 @@ export default function WorkspacePage() {
   const [cropRect, setCropRect] = useState<CropRect | null>(null);
   const [cropConfirm, setCropConfirm] = useState(false);
   const [cropping, setCropping] = useState(false);
-  // One-click Finish: when true, each successful job auto-starts the next
-  // pipeline step (clean → render → export) until the chain completes.
-  const [chaining, setChaining] = useState(false);
   // Undo/redo for session edits (blocks + brush marks). Cleared whenever
   // server-side state regenerates (jobs, crop, append, delete-page).
   const {
@@ -311,32 +320,8 @@ export default function WorkspacePage() {
         "error",
       );
     }
-
-    // Finish chain: after each successful step fire the next one; a failure
-    // or cancel stops the chain. Backend _start_job only rejects non-terminal
-    // jobs, so starting the next step here cannot 409.
-    if (!chaining) return;
-    if (job.status !== "success") {
-      setChaining(false);
-      return;
-    }
-    if (job.kind === "clean") {
-      void startAction(`/api/projects/${id}/render/`, {
-        chapter_id: project?.chapter_id ?? "",
-      });
-    } else if (job.kind === "render") {
-      void startAction(`/api/projects/${id}/apply/`, {
-        chapter_id: project?.chapter_id ?? "",
-        formats: [exportFormat],
-      });
-    } else {
-      setChaining(false);
-      if (job.kind === "apply") {
-        toast.push(t("toast.chainDone"), "success");
-      }
-    }
   }, [
-    job, chaining, startAction, id, project?.chapter_id, exportFormat,
+    job,
     loadProject, loadBlocks, loadMaskMarks, t, toast,
   ]);
 
@@ -1205,15 +1190,33 @@ export default function WorkspacePage() {
       : project.translated_count === 0
         ? t("ws.needTranslate")
         : t("ws.render");
+  // Export readiness, scope-aware: with scope "current" a cleaned/rendered
+  // variant must check the selected page's own image, otherwise the gate
+  // passes on any page and the job then dies with "No cleaned pages yet".
+  const exportScopePage =
+    exportScope === "current" ? (currentPage ?? pages[0] ?? null) : null;
+  const exportVariantReady =
+    exportVariant === "rendered"
+      ? exportScopePage
+        ? !!exportScopePage.rendered_image_url
+        : renderDone
+      : exportVariant === "cleaned"
+        ? exportScopePage
+          ? !!exportScopePage.cleaned_image_url
+          : cleanDone
+        : pages.length > 0;
+  const exportVariantBlockReason =
+    exportVariant === "rendered"
+      ? t("ws.needRender")
+      : exportVariant === "cleaned"
+        ? t("ws.needClean")
+        : t("ws.needExtract");
+
   const exportTitle = running
     ? t("ws.jobRunning")
-    : exportFormat === "clean_zip"
-      ? !cleanDone
-        ? t("ws.needClean")
-        : t("ws.cleanZip")
-      : !renderDone
-        ? t("ws.needRender")
-        : t("ws.export");
+    : !pages.length
+      ? t("ws.needExtract")
+      : t("ws.export");
 
   return (
     <main className="flex min-h-screen flex-col bg-base p-3 [--radius-btn:6px] lg:h-dvh lg:min-h-0 lg:overflow-hidden lg:p-4">
@@ -1246,26 +1249,18 @@ export default function WorkspacePage() {
           <SplitButton
             icon={<FileDown size={14} />}
             label={t("ws.export")}
-            menuLabel={t("ws.format")}
+            menuLabel={t("ws.scope")}
             variant="primary"
-            disabled={running || (exportFormat === "clean_zip" ? !cleanDone : !renderDone)}
+            disabled={running || !pages.length}
             menuDisabled={running}
             title={exportTitle}
-            options={[...EXPORT_FORMATS, { value: "clean_zip", label: t("ws.cleanZip") }]}
-            value={exportFormat}
-            onValueChange={(v) => setExportFormat(v as ExportFormat)}
-            onClick={() => {
-              // Clean ZIP asks for the image format first; the other
-              // formats export immediately as before.
-              if (exportFormat === "clean_zip") {
-                setCleanZipOpen(true);
-                return;
-              }
-              void startAction(`/api/projects/${id}/apply/`, {
-                chapter_id: project.chapter_id,
-                formats: [exportFormat],
-              });
-            }}
+            options={[
+              { value: "all", label: t("transfer.all") },
+              { value: "current", label: t("transfer.current") },
+            ]}
+            value={exportScope}
+            onValueChange={(v) => setExportScope(v as ExportScope)}
+            onClick={() => setExportOpen(true)}
           />
         </div>
       </header>
@@ -1358,33 +1353,6 @@ export default function WorkspacePage() {
             <Link2 size={14} />
             {t("pages.link")}
           </button>
-          {/* Finish — auto-run the remaining pipeline steps clean → render →
-              export, starting from the first incomplete stage. Any failure or
-              cancel stops the chain (see the job-finish effect). */}
-          <button
-            onClick={() => {
-              setChaining(true);
-              if (!cleanDone) {
-                void startAction(`/api/projects/${id}/clean/`, {});
-              } else if (!renderDone) {
-                void startAction(`/api/projects/${id}/render/`, {
-                  chapter_id: project.chapter_id,
-                });
-              } else {
-                void startAction(`/api/projects/${id}/apply/`, {
-                  chapter_id: project.chapter_id,
-                  formats: [exportFormat],
-                });
-              }
-            }}
-            disabled={running || !pages.length || project.translated_count === 0}
-            className="btn btn-ghost h-9 px-3.5 text-sm"
-            title={t("ws.finishHint")}
-          >
-            <CheckCheck size={14} />
-            {chaining ? t("ws.finishing") : t("ws.finish")}
-          </button>
-
           {/* OCR text export / translation import */}
           <button
             onClick={() => {
@@ -1855,41 +1823,129 @@ export default function WorkspacePage() {
         </div>
       </Modal>}
 
-      {cleanZipOpen && (
-        <Modal title={t("ws.cleanZipTitle")} onClose={() => setCleanZipOpen(false)}>
-          <p className="text-sm text-muted" dir="auto">
-            {t("ws.cleanZipHint")}
-          </p>
-          <div className="mt-5 flex justify-end gap-2">
-            <button className="btn btn-ghost" onClick={() => setCleanZipOpen(false)}>
-              {t("pages.cancel")}
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={() => {
-                setCleanZipOpen(false);
-                void startAction(`/api/projects/${id}/apply/`, {
-                  chapter_id: project.chapter_id,
-                  formats: ["clean_zip"],
-                  image_format: "jpg",
-                });
-              }}
-            >
-              JPG
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={() => {
-                setCleanZipOpen(false);
-                void startAction(`/api/projects/${id}/apply/`, {
-                  chapter_id: project.chapter_id,
-                  formats: ["clean_zip"],
-                  image_format: "webp",
-                });
-              }}
-            >
-              WEBP
-            </button>
+      {exportOpen && (
+        <Modal title={t("ws.export")} onClose={() => setExportOpen(false)}>
+          <div className="space-y-4">
+            {/* Scope (chosen in the dropdown) */}
+            <p className="text-sm text-muted" dir="auto">
+              {t("ws.scope")}:{" "}
+              <span className="font-bold text-ink">
+                {exportScope === "current"
+                  ? `${t("ws.page")} ${exportScopePage?.page_number ?? "-"}`
+                  : t("transfer.all")}
+              </span>
+            </p>
+
+            {/* Variant: what gets exported */}
+            <div>
+              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">
+                {t("ws.exportVariant")}
+              </p>
+              <div className="flex overflow-hidden rounded-lg border border-line">
+                {(
+                  [
+                    { value: "rendered", label: t("ws.rendered") },
+                    { value: "cleaned", label: t("ws.cleaned") },
+                    { value: "original", label: t("ws.original") },
+                  ] as const
+                ).map((v) => (
+                  <button
+                    key={v.value}
+                    onClick={() => {
+                      setExportVariant(v.value);
+                      setExportFormatSel(EXPORT_VARIANT_FORMAT[v.value]);
+                    }}
+                    className={`flex-1 px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      exportVariant === v.value
+                        ? "bg-primary text-primary-fg"
+                        : "bg-surface2 text-muted hover:text-ink"
+                    }`}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Format (rendered only; the ZIP variants have one format) */}
+            {exportVariant === "rendered" && (
+              <div>
+                <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">
+                  {t("ws.format")}
+                </p>
+                <div className="flex overflow-hidden rounded-lg border border-line">
+                  {RENDERED_FORMATS.map((f) => (
+                    <button
+                      key={f.value}
+                      onClick={() => setExportFormatSel(f.value)}
+                      className={`flex-1 px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        exportFormatSel === f.value
+                          ? "bg-primary text-primary-fg"
+                          : "bg-surface2 text-muted hover:text-ink"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Image encoding (ZIP variants only) */}
+            {(exportVariant === "cleaned" || exportVariant === "original") && (
+              <div>
+                <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">
+                  {t("ws.imageFormat")}
+                </p>
+                <div className="flex overflow-hidden rounded-lg border border-line">
+                  {(["jpg", "webp"] as const).map((f) => (
+                    <button
+                      key={f}
+                      onClick={() => setExportImageFormat(f)}
+                      className={`flex-1 px-3 py-1.5 text-xs font-semibold uppercase transition-colors ${
+                        exportImageFormat === f
+                          ? "bg-primary text-primary-fg"
+                          : "bg-surface2 text-muted hover:text-ink"
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!exportVariantReady && (
+              <p className="text-sm text-danger" dir="auto">
+                {exportVariantBlockReason}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button className="btn btn-ghost" onClick={() => setExportOpen(false)}>
+                {t("pages.cancel")}
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={running || !exportVariantReady}
+                title={exportVariantReady ? t("ws.export") : exportVariantBlockReason}
+                onClick={() => {
+                  setExportOpen(false);
+                  void startAction(`/api/projects/${id}/apply/`, {
+                    chapter_id: project.chapter_id,
+                    formats: [exportFormatSel],
+                    image_format: exportImageFormat,
+                    page_number:
+                      exportScope === "current"
+                        ? (exportScopePage?.page_number ?? undefined)
+                        : undefined,
+                  });
+                }}
+              >
+                <FileDown size={14} />
+                {t("ws.export")}
+              </button>
+            </div>
           </div>
         </Modal>
       )}

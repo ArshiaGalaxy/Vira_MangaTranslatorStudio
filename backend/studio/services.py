@@ -993,14 +993,23 @@ def run_apply(ctx: JobContext) -> dict:
     project.save(update_fields=["chapter_id", "status", "error_message"])
 
     pages = list(project.pages.order_by("page_number"))
+    page_number = params.get("page_number")
+    if page_number is not None:
+        pages = [p for p in pages if p.page_number == int(page_number)]
+        if not pages:
+            raise RuntimeError(f"Page {page_number} not found")
     if not pages:
         raise RuntimeError("No pages extracted yet — run extract first")
+
+    image_format = params.get("image_format") or "jpg"
+    # Original ZIP: package the untouched source art only.
+    if "original_zip" in formats:
+        return _run_original_zip(ctx, project, pages, image_format)
 
     # Clean ZIP: package the already-cleaned pages only. No inpainting, no
     # rendering, no translations — this path never touches the pipeline below.
     if "clean_zip" in formats:
-        return _run_clean_zip(ctx, project, pages,
-                              params.get("image_format") or "jpg")
+        return _run_clean_zip(ctx, project, pages, image_format)
 
     # Build engine blocks from DB
     pages_map: dict[int, list[tuple[str, EngineBlock]]] = {}
@@ -1218,6 +1227,48 @@ def _run_clean_zip(ctx: JobContext, project: Project, pages: list[Page],
     project.status = Project.Status.DONE
     project.save(update_fields=["status"])
     ctx.log(f"Exported {len(entries)} cleaned page(s) as {image_format.upper()}")
+    return {
+        "files": [{"name": zip_path.name,
+                   "url": f"/media/projects/{project.id}/outputs/{zip_path.name}"}],
+        "regions": 0,
+    }
+
+
+def _run_original_zip(ctx: JobContext, project: Project, pages: list[Page],
+                      image_format: str) -> dict:
+    """Export the untouched source pages as a JPG/WebP ZIP.
+
+    Mirrors ``_run_clean_zip`` but packages each page's source image via
+    ``_load_page_image`` (PDF projects and ``uses_page_sources`` alike). No
+    watermark: the original is the untouched source.
+    """
+    from comic_translator.pdf import save_clean_zip
+
+    entries: list[tuple[int, Image.Image]] = []
+    for p in pages:
+        img = _load_page_image(project, p.page_number)
+        if img is None:
+            if not project.pdf_file:
+                raise RuntimeError(
+                    f"Page {p.page_number} image is missing and this "
+                    "project has no PDF to re-render from")
+            from comic_translator.pdf import render_page
+            config = _get_config(project)
+            img = render_page(project.pdf_file.path, p.page_number,
+                              config.ocr.dpi)
+            ctx.log(f"Page {p.page_number} rendered fresh from PDF")
+        entries.append((p.page_number, img))
+
+    ctx.progress(0.4, "Packaging original pages")
+    outputs_dir = _project_media(project) / "outputs"
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = re.sub(r"[^\w\-]+", "_", project.name).strip("_") or "output"
+    zip_path = outputs_dir / f"{safe_name}_original.zip"
+    save_clean_zip(entries, str(zip_path), image_format)
+
+    project.status = Project.Status.DONE
+    project.save(update_fields=["status"])
+    ctx.log(f"Exported {len(entries)} original page(s) as {image_format.upper()}")
     return {
         "files": [{"name": zip_path.name,
                    "url": f"/media/projects/{project.id}/outputs/{zip_path.name}"}],
