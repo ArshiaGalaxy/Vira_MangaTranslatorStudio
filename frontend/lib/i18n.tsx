@@ -414,6 +414,11 @@ export const dict = {
   "ws.toolSelect": { en: "Select tool", fa: "ابزار انتخاب" },
   "ws.toolBrush": { en: "Clean brush — paint areas to erase", fa: "قلم‌موی پاکسازی — ناحیه‌ها را رنگ کنید" },
   "ws.toolEraser": { en: "Erase marks", fa: "پاک کردن نشانه‌ها" },
+  "ws.autoMasks": { en: "Auto masks", fa: "ماسک‌های خودکار" },
+  "ws.autoMasksHint": {
+    en: "Show what Clean will erase — the eraser removes manual marks only",
+    fa: "نمایش ناحیه‌ای که پاکسازی پاک می‌کند — پاک‌کن فقط نشانه‌های دستی را پاک می‌کند",
+  },
   "ws.toolCrop": { en: "Crop page — drag a rectangle to keep", fa: "برش صفحه — مستطیل ناحیه نگه‌داشتنی را بکشید" },
   "ws.cropApply": { en: "Crop", fa: "برش" },
   "ws.cropCancel": { en: "Cancel crop", fa: "لغو برش" },

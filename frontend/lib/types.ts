@@ -101,6 +101,9 @@ export interface TextBlock {
   y1: number;
   x2: number;
   y2: number;
+  /** Per-text-line polygons in image pixels — the automatic inpaint mask the
+      cleaner will erase (moves/resizes with the block via the block PATCH). */
+  text_boxes: number[][][];
   color: string;
   stroke_color: string;
   stroke_size: number | null;

@@ -56,6 +56,9 @@ interface Props {
   onPreviewSizes?: (sizes: Record<string, number>) => void;
   /** Watermark overlay shown on top of the page image (proofreading views). */
   watermark?: { url: string; position: string } | null;
+  /** Show each block's automatic inpaint mask (text_boxes polygons + dashed
+      bbox) on the original page, so the erase area is visible before Clean. */
+  showAutoMasks?: boolean;
 }
 
 type CropLike = { x1: number; y1: number; x2: number; y2: number };
@@ -144,6 +147,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   onCropRect,
   onPreviewSizes,
   watermark = null,
+  showAutoMasks = false,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
@@ -752,12 +756,43 @@ export const CanvasEditor = memo(function CanvasEditor({
             as a thick polyline while painting — its points are updated
             imperatively via rAF, not React state, so painting never
             re-renders the workspace. */}
-        {(maskMarks.length > 0 || drag?.kind === "brush") && (
+        {(showAutoMasks || maskMarks.length > 0 || drag?.kind === "brush") && (
           <svg
             className="pointer-events-none absolute inset-0 h-full w-full"
             viewBox={`0 0 ${imageWidth || 1} ${imageHeight || 1}`}
             preserveAspectRatio="none"
           >
+            {/* Automatic per-block inpaint masks (visibility only): amber
+                polygons for text_boxes plus a dashed bbox per block — the
+                area Clean will erase. pointer-events stay off: the eraser
+                removes MANUAL marks only, auto masks follow the block. */}
+            {showAutoMasks &&
+              blocks.map((blk) => (
+                <g key={blk.id}>
+                  {(blk.text_boxes ?? []).map((poly, i) => (
+                    <polygon
+                      key={i}
+                      points={poly.map((p) => p.join(",")).join(" ")}
+                      fill="#f59e0b"
+                      fillOpacity={0.18}
+                      stroke="#d97706"
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                    />
+                  ))}
+                  <rect
+                    x={blk.x1}
+                    y={blk.y1}
+                    width={blk.x2 - blk.x1}
+                    height={blk.y2 - blk.y1}
+                    fill="none"
+                    stroke="#d97706"
+                    strokeWidth={2}
+                    strokeDasharray="6 4"
+                    opacity={0.85}
+                  />
+                </g>
+              ))}
             {maskMarks.map((m) => (
               <polygon
                 key={m.id}

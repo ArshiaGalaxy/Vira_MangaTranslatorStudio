@@ -21,6 +21,7 @@ import {
   RefreshCw,
   Redo2,
   ScanText,
+  Shapes,
   SkipForward,
   Stamp,
   Trash2,
@@ -102,6 +103,26 @@ export default function WorkspacePage() {
     } catch {
       /* private mode — size still works for this session */
     }
+  }, []);
+  // Automatic per-block mask visibility on the original page (default on —
+  // the whole point is seeing what Clean will erase). Persisted.
+  const [showAutoMasks, setShowAutoMasks] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("vira.showAutoMasks") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggleAutoMasks = useCallback(() => {
+    setShowAutoMasks((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem("vira.showAutoMasks", next ? "1" : "0");
+      } catch {
+        /* private mode — toggle still works for this session */
+      }
+      return next;
+    });
   }, []);
   const [selectedPage, setSelectedPage] = useState(1);
   const [pagesOpen, setPagesOpen] = useState(false);
@@ -1489,6 +1510,22 @@ export default function WorkspacePage() {
                   </button>
                 ))}
               </div>
+              {/* Auto-mask visibility toggle (visibility, not a tool): shows
+                  the amber polygons + dashed bboxes Clean will erase. */}
+              <button
+                onClick={toggleAutoMasks}
+                disabled={view !== "original"}
+                aria-pressed={showAutoMasks}
+                aria-label={t("ws.autoMasks")}
+                title={t("ws.autoMasksHint")}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-35 ${
+                  showAutoMasks
+                    ? "border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                    : "border-line bg-surface2 text-muted hover:text-ink"
+                }`}
+              >
+                <Shapes size={12} />
+              </button>
               {/* Brush size: image pixels, live preview while painting */}
               {canvasTool === "brush" && view === "original" && (
                 <div className="flex items-center gap-1.5" title={t("ws.brushSize")}>
@@ -1636,6 +1673,7 @@ export default function WorkspacePage() {
             onAddBlock={addBlock}
             onEditTab={tabFromCanvas}
             readOnly={view !== "original"}
+            showAutoMasks={showAutoMasks && view === "original"}
             tool={canvasTool}
             brushWidth={brushSize}
             maskMarks={view === "original" ? maskMarks.filter((m) => m.page_number === (currentPage?.page_number ?? -1)) : []}
