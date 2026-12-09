@@ -1,7 +1,9 @@
 # Optional AI dependencies: automatic OCR, Gemini provider, and LaMa inpainting.
 # Install after requirements-core.txt when these features are needed.
 paddleocr==3.7.0
-paddlepaddle==3.2.2
+# OCR inference runs on ONNX Runtime (paddleocr engine="onnxruntime"); the
+# PP-OCRv6 ONNX models are SHA-pinned in requirements-ai-assets.txt — there
+# is no paddlepaddle dependency anymore.
 scikit-learn==1.7.2
 google-generativeai==0.8.6
 # LaMa inpainting runs via ONNX Runtime (no torch). The ~198 MB lama.onnx

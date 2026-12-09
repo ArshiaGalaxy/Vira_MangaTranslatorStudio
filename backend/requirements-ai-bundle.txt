@@ -1,0 +1,7 @@
+# Single-archive wheel bundle for the AI install (NOT a pip wheel).
+# Format:  url|filename|sha256      (comments and blanks skipped)
+# ai_fetch.py downloads it resumably with SHA-256 verification, extracts the
+# wheels into the package cache, and pip installs from them as usual. Any
+# failure only warns and falls back to the individual-wheel downloads.
+# Uploaded with: scripts\make-ai-bundle.ps1 + gh release upload ai-tools-v1
+https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/ai-tools-v1/vira-ai-wheels.zip|vira-ai-wheels.zip|209d9b4e46d6cecf07d604c8b09f8e57c96fa3311cd6d8bf1d84c9baf140dc03
