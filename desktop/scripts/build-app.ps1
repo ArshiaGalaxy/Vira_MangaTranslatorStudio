@@ -78,7 +78,7 @@ if (-not $SkipPayload) {
     $beDest = Join-Path $payload "backend"
     New-Item -ItemType Directory -Force -Path $beDest | Out-Null
     Get-ChildItem $root\backend -Force | Where-Object {
-        $_.Name -notin @(".venv", "media", "staticfiles", "db.sqlite3", ".idea", "%USERPROFILE%") -and $_.Name -notlike "*__pycache__*"
+        $_.Name -notin @(".venv", "media", "staticfiles", "db.sqlite3", ".idea", "%USERPROFILE%", "_vcruntime") -and $_.Name -notlike "*__pycache__*"
     } | ForEach-Object {
         Copy-Item $_.FullName -Destination $beDest -Recurse -Force -Exclude *.pyc
     }
@@ -138,6 +138,21 @@ if (-not $SkipPayload) {
     Expand-Archive $pyZip "$payload\runtimes\python" -Force
     # The launcher rewrites python310._pth at runtime; make sure a stock copy exists.
     if (-not (Test-Path "$payload\runtimes\python\python310._pth")) { throw "python310._pth missing after expand" }
+
+    # Microsoft C++ runtime (see backend/_vcruntime/README.md): onnxruntime
+    # needs msvcp140(+_1)/vcruntime140(+_1); the embeddable zip ships only
+    # vcruntime140(_1). vcomp140 is the OpenMP runtime kept for compiled
+    # extensions.
+    Stage "Payload: Microsoft C++ runtime DLLs"
+    $vcrt = Join-Path $root "backend\_vcruntime"
+    foreach ($n in @("msvcp140.dll","msvcp140_1.dll","vcruntime140.dll","vcruntime140_1.dll","vcomp140.dll")) {
+        $src = Join-Path $vcrt $n
+        if (-not (Test-Path $src)) { throw "backend\_vcruntime\$n missing — see backend\_vcruntime\README.md" }
+        Copy-Item $src (Join-Path "$payload\runtimes\python" $n) -Force
+    }
+    foreach ($n in @("msvcp140.dll","msvcp140_1.dll","vcruntime140.dll","vcruntime140_1.dll","vcomp140.dll")) {
+        if (-not (Test-Path "$payload\runtimes\python\$n")) { throw "payload runtime DLL $n did not land" }
+    }
 
     # Defensive: the embeddable distribution sometimes lacks the ssl module.
     # AI dependency installation needs TLS, so harvest the modules from the
