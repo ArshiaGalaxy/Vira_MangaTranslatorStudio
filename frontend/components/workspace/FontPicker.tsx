@@ -108,7 +108,7 @@ export function FontPicker({ fonts, value, onChange, emptyLabel, defaultPreviewN
         aria-haspopup="listbox"
         aria-expanded={open}
         title={currentFont ? currentFont.name : effectiveEmptyLabel}
-        className="flex w-full items-center gap-1.5 rounded-lg border border-line bg-elev px-2.5 py-1.5 text-xs outline-none transition-colors hover:border-primary focus:border-primary"
+        className="flex h-[35px] w-full items-center gap-1.5 rounded-lg border border-line bg-elev px-2.5 py-1.5 text-xs outline-none transition-colors hover:border-primary focus:border-primary"
       >
         {displayFont && families[displayFont.name] ? (
           <span

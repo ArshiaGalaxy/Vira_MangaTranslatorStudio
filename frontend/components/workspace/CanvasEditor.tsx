@@ -527,6 +527,12 @@ export const CanvasEditor = memo(function CanvasEditor({
             cancelAnimationFrame(strokeFrameRef.current);
             strokeFrameRef.current = null;
           }
+          // The preview must not outlive the stroke: React never resets the
+          // imperatively-set `points` (the JSX prop stays "" so no diff
+          // writes), so without this the strong centerline kept sitting on
+          // top of the saved polygon until the NEXT pointerdown — one
+          // stroke looked double-drawn.
+          strokePreviewRef.current?.setAttribute("points", "");
           if (pts && pts.length > 0) {
             // Quick dabs/clicks yield 1-2 points but the backend requires
             // >= 3 (and clean ignores < 3) — pad with tiny nudges so a

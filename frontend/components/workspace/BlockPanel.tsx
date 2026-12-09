@@ -238,11 +238,15 @@ export const BlockPanel = memo(function BlockPanel({
           <div className="grid grid-cols-2 gap-2.5">
             <label className="text-[11px] font-medium text-muted">
               {t("ws.font")}
-              <FontPicker
-                fonts={fonts}
-                value={selected.font_override}
-                onChange={(path) => onPatch(selected.id, { font_override: path })}
-              />
+              {/* mt-1 aligns the control's top with the input-base fields
+                  beside it (they all carry mt-1 under the label text). */}
+              <div className="mt-1">
+                <FontPicker
+                  fonts={fonts}
+                  value={selected.font_override}
+                  onChange={(path) => onPatch(selected.id, { font_override: path })}
+                />
+              </div>
               {fontsError && (
                 <span className="mt-1 flex items-center gap-2 text-[10px] text-danger">
                   {t("ws.fontsFailed")}
