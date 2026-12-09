@@ -31,6 +31,8 @@ urlpatterns = [
     path("fonts/<str:name>", views.font_file),
     # Diagnostics bundle for bug reports
     path("diagnostics", views.DiagnosticsView.as_view()),
+    # Shared OCR engine health probe (launcher and studio read the same file)
+    path("ocr-health", views.OcrHealthView.as_view()),
     # Opt-in LAN exposure (frontend gateway reads the mirrored lan.json)
     path("lan", views.LanView.as_view()),
     path("lan/rotate", views.LanRotateView.as_view()),

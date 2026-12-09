@@ -22,7 +22,7 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import services
+from . import ocr_health, services
 from .jobs import submit_job
 from .models import Job, MaskMark, Page, Project, TextBlock
 from .serializers import (
@@ -116,6 +116,14 @@ class ProjectViewSet(viewsets.ModelViewSet):
         except RuntimeError as exc:
             return Response({"error": str(exc)}, status=409)
         return Response(JobSerializer(job).data, status=202)
+
+    def _ocr_preflight(self):
+        """400 + Persian message when the engine cannot run — never start
+        a job that is guaranteed to 500 (spec 6.5)."""
+        payload = ocr_health.preflight(ocr_health.get_health())
+        if payload is None:
+            return None
+        return Response(payload, status=status.HTTP_400_BAD_REQUEST)
 
     def _start_job(self, request, project: Project, kind: str, params: dict):
         """Shared guard + submit. Returns a DRF Response on failure, else None."""
@@ -238,6 +246,9 @@ class ProjectViewSet(viewsets.ModelViewSet):
                          ("standard_max_side", "standard_max_side")):
             if data.get(src) is not None:
                 params[dst] = data[src]
+        blocked = self._ocr_preflight()
+        if blocked:
+            return blocked
         return self._start_job(request, project, Job.Kind.EXTRACT, params)
 
     @action(detail=True, methods=["post"])
@@ -423,6 +434,9 @@ class ProjectViewSet(viewsets.ModelViewSet):
             return Response({"error": "page_number must be an integer"},
                             status=status.HTTP_400_BAD_REQUEST)
         params = {"page_number": page_number, "quality": quality}
+        blocked = self._ocr_preflight()
+        if blocked:
+            return blocked
         return self._start_job(request, project, Job.Kind.REOCR, params)
 
 
@@ -903,6 +917,13 @@ class DiagnosticsView(APIView):
         resp["Content-Disposition"] = \
             f'attachment; filename="vira-diagnostics-{stamp}.zip"'
         return resp
+
+
+class OcrHealthView(APIView):
+    """GET /api/ocr-health — the shared probe's cached verdict (spec 6.5)."""
+
+    def get(self, request):
+        return Response(ocr_health.get_health())
 
 
 class LanView(APIView):
