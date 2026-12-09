@@ -1,7 +1,7 @@
-"""OCR engine — PaddleOCR 3.7 + PP-OCRv6, English-only.
+"""OCR engine — PaddleOCR 3.7 (onnxruntime engine) + PP-OCRv6 ONNX models.
 
 Simplified per user request:
-- PaddleOCR 3.7 / PP-OCRv6 only, lang="en"
+- PP-OCRv6 only, on the onnxruntime engine with local model dirs (no paddlepaddle)
 - No auto-SFX detection (manual via text_type only)
 - No vertical recovery / no letter grouping — PP-OCRv6 handles vertical natively
 - Single factory _get_ocr, single predict path via ocr.predict()
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -21,6 +22,10 @@ from sklearn.cluster import DBSCAN
 from comic_translator.config import OCRConfig
 from comic_translator.exceptions import OCRError
 from comic_translator.models import OCRDialog, OCRItem
+
+# Models are always local + SHA-verified — never let paddlex phone home
+# to check a model source before using them.
+os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +41,48 @@ def _ocr_cache_key(config: OCRConfig) -> tuple:
         config.ocr_det_unclip_ratio,
         config.ocr_det_box_thresh,
         config.ocr_det_thresh,
+    )
+
+
+def ocr_models_dir() -> Path | None:
+    """Root of the ONNX OCR model dirs (VIRA_OCR_MODELS → engine models/ → LOCALAPPDATA)."""
+    candidates = []
+    env = os.environ.get("VIRA_OCR_MODELS")
+    if env:
+        candidates.append(Path(env))
+    candidates.append(Path(__file__).resolve().parents[1] / "models" / "ocr")
+    candidates.append(Path(os.environ.get("LOCALAPPDATA", "")) / "Vira Translator Studio" / "models" / "ocr")
+    for cand in candidates:
+        if (cand / "PP-OCRv6_medium_det" / "inference.onnx").is_file():
+            return cand
+    return None
+
+
+def _onnx_ocr_kwargs(*, use_angle: bool, limit_side: int, box_thresh: float,
+                     det_thresh: float, unclip: float, rec_thresh: float) -> dict:
+    root = ocr_models_dir()
+    if root is None:
+        raise OCRError(
+            "PP-OCRv6 ONNX models not found. Run Install AI, or set VIRA_OCR_MODELS."
+        )
+    return dict(
+        text_detection_model_name="PP-OCRv6_medium_det",
+        text_detection_model_dir=str(root / "PP-OCRv6_medium_det"),
+        text_recognition_model_name="PP-OCRv6_medium_rec",
+        text_recognition_model_dir=str(root / "PP-OCRv6_medium_rec"),
+        textline_orientation_model_name="PP-LCNet_x1_0_textline_ori",
+        textline_orientation_model_dir=str(root / "PP-LCNet_x1_0_textline_ori"),
+        engine="onnxruntime",
+        device="cpu",
+        use_doc_orientation_classify=False,
+        use_doc_unwarping=False,
+        use_textline_orientation=use_angle,
+        text_det_limit_side_len=limit_side,
+        text_det_limit_type="max",
+        text_det_box_thresh=box_thresh,
+        text_det_thresh=det_thresh,
+        text_det_unclip_ratio=unclip,
+        text_rec_score_thresh=rec_thresh,
     )
 
 
@@ -59,7 +106,7 @@ def to_legacy_format(result) -> list:
 def _get_ocr(config: OCRConfig | None = None):
     """Return a (cached) PaddleOCR 3.7 instance configured from *config*.
 
-    When *config* is None a default English PP-OCRv6 instance is returned
+    When *config* is None a default PP-OCRv6 ONNX instance is returned
     (cached under key "default").
     """
     if config is None:
@@ -70,27 +117,15 @@ def _get_ocr(config: OCRConfig | None = None):
         try:
             from paddleocr import PaddleOCR
 
-            logger.info("Loading PaddleOCR 3.7 (default, lang=en, PP-OCRv6)...")
-            ocr = PaddleOCR(
-                lang="en",
-                device="cpu",
-                ocr_version="PP-OCRv6",
-                use_doc_orientation_classify=False,
-                use_doc_unwarping=False,
-                use_textline_orientation=False,
-                text_det_limit_side_len=1920,
-                text_det_limit_type="max",
-                text_det_box_thresh=0.3,
-                text_det_thresh=0.2,
-                text_det_unclip_ratio=2.0,
-                text_rec_score_thresh=0.3,
-                precision="fp16",
-            )
+            logger.info("Loading PaddleOCR 3.7 on onnxruntime (default, PP-OCRv6)...")
+            ocr = PaddleOCR(**_onnx_ocr_kwargs(
+                use_angle=False, limit_side=1920, box_thresh=0.3,
+                det_thresh=0.2, unclip=2.0, rec_thresh=0.3))
             _ocr_cache[key] = ocr
             return ocr
         except ImportError as e:
             raise OCRError(
-                "PaddleOCR not installed. Run: pip install paddleocr>=3.7 paddlepaddle>=3.0"
+                "OCR dependencies not installed. Run: pip install -r requirements-ai.txt"
             ) from e
 
     key = _ocr_cache_key(config)
@@ -101,36 +136,27 @@ def _get_ocr(config: OCRConfig | None = None):
     try:
         from paddleocr import PaddleOCR
 
-        ocr_version = getattr(config, "ocr_version", "PP-OCRv6")
         logger.info(
-            "Loading PaddleOCR 3.7 (%s, det_limit_side_len=%s, unclip=%s, angle_cls=%s, box_thresh=%s, det_thresh=%s)",
-            ocr_version,
+            "Loading PaddleOCR 3.7 on onnxruntime (det_limit_side_len=%s, unclip=%s, angle_cls=%s, box_thresh=%s, det_thresh=%s)",
             config.ocr_det_limit_side_len,
             config.ocr_det_unclip_ratio,
             config.ocr_enable_angle_cls,
             config.ocr_det_box_thresh,
             config.ocr_det_thresh,
         )
-        ocr = PaddleOCR(
-            lang="en",
-            device="cpu",
-            ocr_version=ocr_version,
-            use_doc_orientation_classify=False,
-            use_doc_unwarping=False,
-            use_textline_orientation=bool(config.ocr_enable_angle_cls),
-            text_det_limit_side_len=int(config.ocr_det_limit_side_len),
-            text_det_limit_type="max",
-            text_det_box_thresh=float(config.ocr_det_box_thresh),
-            text_det_thresh=float(config.ocr_det_thresh),
-            text_det_unclip_ratio=float(config.ocr_det_unclip_ratio),
-            text_rec_score_thresh=float(config.text_rec_score_thresh),
-            precision="fp16",
-        )
+        ocr = PaddleOCR(**_onnx_ocr_kwargs(
+            use_angle=bool(config.ocr_enable_angle_cls),
+            limit_side=int(config.ocr_det_limit_side_len),
+            box_thresh=float(config.ocr_det_box_thresh),
+            det_thresh=float(config.ocr_det_thresh),
+            unclip=float(config.ocr_det_unclip_ratio),
+            rec_thresh=float(config.text_rec_score_thresh),
+        ))
         _ocr_cache[key] = ocr
         return ocr
     except ImportError as e:
         raise OCRError(
-            "PaddleOCR not installed. Run: pip install paddleocr>=3.7 paddlepaddle>=3.0"
+            "OCR dependencies not installed. Run: pip install -r requirements-ai.txt"
         ) from e
 
 

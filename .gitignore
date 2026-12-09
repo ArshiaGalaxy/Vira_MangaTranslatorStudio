@@ -27,5 +27,6 @@ backend/staticfiles/
 backend/lan.json
 # ONNX model weights are large binaries fetched from GitHub Releases, not git content
 backend/studio_engine/models/*.onnx
+backend/studio_engine/models/ocr/
 Thumbs.db
 .DS_Store
