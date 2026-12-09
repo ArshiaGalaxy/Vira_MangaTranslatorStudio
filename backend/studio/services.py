@@ -1374,18 +1374,23 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
             # erosion/pad behavior is unaffected (the flip in the engine
             # decides tight vs padded either way).
             current = img
-            for group, label in (
-                (block_regions, "blocks"),
-                (mark_regions, "brush marks"),
+            # Marks carry their own BRUSH_EXTRA_PAD_PX and must erase exactly
+            # what was painted — the engine's config padding (30px) is for OCR
+            # blocks; on marks it erased far past the painted line.
+            for group, label, pad in (
+                (block_regions, "blocks",
+                 (config.inpaint.padding_x, config.inpaint.padding_y)),
+                (mark_regions, "brush marks", (0, 0)),
             ):
                 if not group:
                     continue
+                pad_x, pad_y = pad
                 ctx.log(f"  ↳ p{p.page_number}: {label} pass — "
                         f"{len(group)} region(s)")
                 current = inpaint_batch(
                     current, group,
-                    pad_x=config.inpaint.padding_x,
-                    pad_y=config.inpaint.padding_y,
+                    pad_x=pad_x,
+                    pad_y=pad_y,
                     method=config.inpaint.method,
                     opencv_radius=config.inpaint.opencv_radius,
                     opencv_method=config.inpaint.opencv_method,
@@ -1499,8 +1504,12 @@ def _scoped_targets(project: Project, page_number: int | None):
 
 
 # Extra buffer added around brush-stroke polygons before they reach the
-# inpaint mask: users paint a bit wider than the art they want gone.
-BRUSH_EXTRA_PAD_PX = 8
+# inpaint mask: users paint a bit wider than the art they want gone. Small
+# on purpose — the brush pass is inpainted WITHOUT the engine's config
+# padding (that padding is for OCR blocks; on marks it erased ~38px past
+# the painted line, the owner wants the brush tight). The frontend's
+# BRUSH_MASK_PAD_PX mirrors this so the mask overlay shows the true area.
+BRUSH_EXTRA_PAD_PX = 4
 
 
 def _expand_polygon(points: list, px: int = BRUSH_EXTRA_PAD_PX) -> list:

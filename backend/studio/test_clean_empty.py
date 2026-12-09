@@ -31,6 +31,7 @@ class CleanIncludeEmptyTests(TestCase):
         # "color" keeps the inpaint path off the optional cv2/lama backends.
         self.project = Project.objects.create(
             name="P", inpaint_config={"method": "color"})
+        self._media = self._media  # media override from the subclass
         self.page = Page.objects.create(project=self.project, page_number=1,
                                         width=64, height=64)
         self._write_source()
@@ -118,6 +119,78 @@ class CleanIncludeEmptyTests(TestCase):
 
         self.assertEqual(result["cleaned"], [1])
         self.assertTrue(self._cleaned_path().exists())
+
+
+class BrushMarkPaddingTests(TestCase):
+    """The brush erases what the user painted — plus a small fixed buffer.
+
+    The mark polygon used to be inflated twice: once by BRUSH_EXTRA_PAD_PX
+    and again by the engine's config padding_x/y (30px) — a stroke drawn
+    tight around text erased ~38px beyond the line on every side.
+    """
+
+    def setUp(self):
+        self._media = tempfile.TemporaryDirectory()
+        self._override = override_settings(MEDIA_ROOT=self._media.name)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(self._media.cleanup)
+
+        # "color" keeps the inpaint path off the optional cv2/lama backends.
+        self.project = Project.objects.create(
+            name="P", inpaint_config={"method": "color"})
+        self.page = Page.objects.create(project=self.project, page_number=1,
+                                        width=64, height=64)
+
+    def _square_mark(self):
+        from .models import MaskMark
+
+        return MaskMark.objects.create(
+            project=self.project, page=self.page,
+            points=[[10, 10], [50, 10], [50, 50], [10, 50]])
+
+    def test_region_bbox_inflates_by_the_small_brush_pad_only(self):
+        from . import services
+
+        self._square_mark()
+        regions = services._mask_regions_by_page(self.project)
+        region = regions[1][0]
+        # Owner: the brush erased far past the painted line — the pad is
+        # pinned at 4px (was 8, plus the engine's 30px config padding).
+        # approxPolyDP's contour simplification wobbles ~1px, allow +-2.
+        self.assertEqual(services.BRUSH_EXTRA_PAD_PX, 4)
+        self.assertAlmostEqual(region["x1"], 10 - 4, delta=2)
+        self.assertAlmostEqual(region["y1"], 10 - 4, delta=2)
+        self.assertAlmostEqual(region["x2"], 50 + 4, delta=2)
+        self.assertAlmostEqual(region["y2"], 50 + 4, delta=2)
+
+    def test_marks_group_inpaints_without_the_config_padding(self):
+        captured: list[dict] = []
+
+        def fake_inpaint(image, regions, **kwargs):
+            captured.append(kwargs)
+            return image
+
+        from .models import Job, MaskMark
+
+        MaskMark.objects.create(
+            project=self.project, page=self.page,
+            points=[[10, 10], [50, 10], [50, 50], [10, 50]])
+        pages_dir = (Path(self._media.name) / "projects" / str(self.project.id)
+                     / "pages")
+        pages_dir.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (64, 64), (250, 250, 250)).save(
+            pages_dir / "page-1.jpg", format="JPEG")
+        job = Job.objects.create(project=self.project, kind=Job.Kind.CLEAN,
+                                 params={})
+        with patch("comic_translator.inpaint.inpaint_batch",
+                   side_effect=fake_inpaint):
+            services.run_clean(JobContext(job))
+
+        # The brush-marks pass must NOT carry the text padding config.
+        self.assertTrue(captured)
+        self.assertTrue(all(kw.get("pad_x") == 0 and kw.get("pad_y") == 0
+                            for kw in captured))
 
 
 class CleanViewIncludeEmptyTests(TestCase):
