@@ -803,8 +803,7 @@ def _collect_diagnostics() -> dict:
         engine_version = "unknown"
 
     packages = {}
-    for dist in ("onnxruntime", "paddleocr", "paddlepaddle", "pillow",
-                 "opencv-python"):
+    for dist in ("onnxruntime", "paddleocr", "pillow", "opencv-python"):
         try:
             packages[dist] = _dist_version(dist)
         except PackageNotFoundError:

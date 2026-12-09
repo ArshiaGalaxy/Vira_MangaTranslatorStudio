@@ -18,8 +18,8 @@ class ModelFileTests(SimpleTestCase):
             self.assertEqual(len(missing), 6)  # 3 model dirs x 2 files
             for name in ai_warmup.REQUIRED_MODELS:
                 (root / name).mkdir()
-                (root / name / "inference.json").write_text("{}")
-                (root / name / "inference.pdiparams").write_bytes(b"x")
+                (root / name / "inference.onnx").write_bytes(b"x")
+                (root / name / "inference.yml").write_text("x")
             self.assertEqual(ai_warmup.missing_model_files(root), [])
 
     def test_empty_model_file_counts_as_missing(self):
@@ -27,16 +27,18 @@ class ModelFileTests(SimpleTestCase):
             root = Path(tmp)
             for name in ai_warmup.REQUIRED_MODELS:
                 (root / name).mkdir()
-                (root / name / "inference.json").write_text("{}")
-                (root / name / "inference.pdiparams").write_bytes(b"")
+                (root / name / "inference.onnx").write_bytes(b"")
+                (root / name / "inference.yml").write_text("x")
             missing = ai_warmup.missing_model_files(root)
             self.assertEqual(len(missing), 3)
 
-    def test_cache_dir_honors_paddle_pdx_cache_home(self):
-        with mock.patch.dict(os.environ, {"PADDLE_PDX_CACHE_HOME": r"C:\cache"}):
-            self.assertEqual(
-                ai_warmup.paddlex_models_dir(), Path(r"C:\cache") / "official_models"
-            )
+    def test_models_dir_honors_vira_ocr_models_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            det = Path(tmp) / "PP-OCRv6_medium_det"
+            det.mkdir()
+            (det / "inference.onnx").write_bytes(b"x")
+            with mock.patch.dict(os.environ, {"VIRA_OCR_MODELS": tmp}):
+                self.assertEqual(ai_warmup.ocr_models_dir(), Path(tmp))
 
 
 class FailureDetailTests(SimpleTestCase):
@@ -46,7 +48,7 @@ class FailureDetailTests(SimpleTestCase):
                 RuntimeError("download failed"), Path(tmp)
             )
         self.assertIn("download failed", detail)
-        self.assertIn("PP-OCRv6_medium_det/inference.json", detail)
+        self.assertIn("PP-OCRv6_medium_det/inference.onnx", detail)
 
 
 class EncodingTests(SimpleTestCase):

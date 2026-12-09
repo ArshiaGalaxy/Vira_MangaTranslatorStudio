@@ -1,4 +1,4 @@
-"""Prepare and verify the PP-OCRv6 OCR model set (Install AI final phase).
+"""Prepare and verify the PP-OCRv6 ONNX OCR model set (Install AI final phase).
 
 Protocol (parsed by desktop/src-tauri/src/ai.rs):
     CHECK <name> OK|FAIL <detail>
@@ -18,7 +18,7 @@ REQUIRED_MODELS = (
     "PP-OCRv6_medium_rec",
     "PP-LCNet_x1_0_textline_ori",
 )
-REQUIRED_FILES = ("inference.json", "inference.pdiparams")
+REQUIRED_FILES = ("inference.onnx", "inference.yml")
 
 
 def _one_line(text: object, limit: int = 300) -> str:
@@ -48,9 +48,18 @@ def _result(code: str = "", detail: str = "") -> None:
         print("RESULT OK", flush=True)
 
 
-def paddlex_models_dir() -> Path:
-    cache = os.environ.get("PADDLE_PDX_CACHE_HOME") or (Path.home() / ".paddlex")
-    return Path(cache) / "official_models"
+def ocr_models_dir() -> Path | None:
+    # Keep in sync with comic_translator.ocr.ocr_models_dir — source of truth.
+    candidates = []
+    env = os.environ.get("VIRA_OCR_MODELS")
+    if env:
+        candidates.append(Path(env))
+    candidates.append(Path(__file__).resolve().parent / "studio_engine" / "models" / "ocr")
+    candidates.append(Path(os.environ.get("LOCALAPPDATA", "")) / "Vira Translator Studio" / "models" / "ocr")
+    for cand in candidates:
+        if (cand / "PP-OCRv6_medium_det" / "inference.onnx").is_file():
+            return cand
+    return None
 
 
 def missing_model_files(models_dir: Path) -> list[str]:
@@ -66,9 +75,8 @@ def missing_model_files(models_dir: Path) -> list[str]:
 def model_failure_detail(exc: BaseException, models_dir: Path) -> str:
     """One-line failure text that always names the model files still missing.
 
-    PaddleX's download error is often generic ("No model source is
-    available"), so the on-disk check is what tells the user which model
-    failed.
+    Construction errors are often generic, so the on-disk check is what
+    tells the user which model failed.
     """
     detail = f"{type(exc).__name__}: {exc}"
     missing = missing_model_files(models_dir)
@@ -77,20 +85,24 @@ def model_failure_detail(exc: BaseException, models_dir: Path) -> str:
     return detail
 
 
-def warm_up() -> None:
+def warm_up(root: Path) -> None:
     import numpy as np
     from paddleocr import PaddleOCR
 
     ocr = PaddleOCR(
-        lang="en",
+        text_detection_model_name="PP-OCRv6_medium_det",
+        text_detection_model_dir=str(root / "PP-OCRv6_medium_det"),
+        text_recognition_model_name="PP-OCRv6_medium_rec",
+        text_recognition_model_dir=str(root / "PP-OCRv6_medium_rec"),
+        textline_orientation_model_name="PP-LCNet_x1_0_textline_ori",
+        textline_orientation_model_dir=str(root / "PP-LCNet_x1_0_textline_ori"),
+        engine="onnxruntime",
         device="cpu",
-        ocr_version="PP-OCRv6",
         use_doc_orientation_classify=False,
         use_doc_unwarping=False,
         use_textline_orientation=True,
         text_det_limit_side_len=960,
         text_det_limit_type="max",
-        precision="fp16",
     )
     image = np.full((96, 320, 3), 255, dtype=np.uint8)
     image[30:60, 40:280] = 0
@@ -99,25 +111,34 @@ def warm_up() -> None:
 
 def main() -> int:
     _configure_stdio()
+    os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
-    for module in ("paddle", "paddleocr", "onnxruntime"):
+    for module in ("paddleocr", "onnxruntime"):
         try:
             __import__(module)
         except Exception as exc:  # noqa: BLE001 - any import failure is fatal
             _check(f"{module}_import", False, exc)
+            # Legacy code string mapped by ai.rs ("paddle_import_failed" arm) —
+            # kept verbatim though paddle is no longer checked.
             _result("paddle_import_failed", f"{module}: {exc}")
             return 2
         _check(f"{module}_import", True)
 
+    root = ocr_models_dir()
+    if root is None:
+        _check("models", False, "models dir not found")
+        _result("models_missing", "models dir not found")
+        return 2
+
     try:
-        warm_up()
+        warm_up(root)
     except Exception as exc:  # noqa: BLE001
-        detail = model_failure_detail(exc, paddlex_models_dir())
+        detail = model_failure_detail(exc, root)
         _check("models", False, detail)
         _result("models_missing", detail)
         return 2
 
-    missing = missing_model_files(paddlex_models_dir())
+    missing = missing_model_files(root)
     if missing:
         _check("models", False, ", ".join(missing))
         _result("models_missing", "missing: " + ", ".join(missing))
