@@ -1,7 +1,7 @@
 //! Child process spawning with logging + job-object supervision.
 
 use crate::jobobj;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -228,6 +228,100 @@ pub fn run_oneshot(
     out
 }
 
+/// Run a short one-shot command with a hard time budget, returning captured
+/// output. `Ok(None)` means the child overran the budget and was killed and
+/// reaped. Stdout/stderr are drained on reader threads so a chatty child can
+/// never fill a pipe and deadlock.
+pub fn run_oneshot_timeout(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+    label: &str,
+    timeout_secs: u64,
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::sync::Arc;
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            log(format!("{label} spawn failed: {e}"));
+            return Err(e);
+        }
+    };
+
+    let stdout_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stdout_thread = child.stdout.take().map(|pipe| {
+        let buf = Arc::clone(&stdout_buf);
+        std::thread::spawn(move || {
+            let mut pipe = pipe;
+            let mut tmp = Vec::new();
+            let _ = pipe.read_to_end(&mut tmp);
+            buf.lock().unwrap().extend_from_slice(&tmp);
+        })
+    });
+    let stderr_thread = child.stderr.take().map(|pipe| {
+        let buf = Arc::clone(&stderr_buf);
+        std::thread::spawn(move || {
+            let mut pipe = pipe;
+            let mut tmp = Vec::new();
+            let _ = pipe.read_to_end(&mut tmp);
+            buf.lock().unwrap().extend_from_slice(&tmp);
+        })
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // Readers are not joined on timeout: a grandchild may still
+                    // hold the pipe's write end; they finish on their own at EOF.
+                    log(format!("{label} timed out after {timeout_secs}s and was killed"));
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                log(format!("{label} wait failed: {e}"));
+                return Err(e);
+            }
+        }
+    };
+
+    let Some(status) = status else {
+        return Ok(None);
+    };
+    if let Some(t) = stdout_thread {
+        let _ = t.join();
+    }
+    if let Some(t) = stderr_thread {
+        let _ = t.join();
+    }
+    let stdout = std::mem::take(&mut *stdout_buf.lock().unwrap());
+    let stderr = std::mem::take(&mut *stderr_buf.lock().unwrap());
+    Ok(Some(std::process::Output { status, stdout, stderr }))
+}
+
 pub fn log(msg: impl AsRef<str>) {
     // Logging is wired by state/log.rs at call sites via with_log_file; this
     // appends to the launcher log best-effort.
@@ -275,5 +369,37 @@ mod tests {
         assert_eq!(out[0], "one");
         assert!(out[1].contains('\u{FFFD}'));
         assert_eq!(out[2], "two");
+    }
+
+    #[test]
+    fn oneshot_timeout_kills_and_reports_none() {
+        let start = std::time::Instant::now();
+        let out = run_oneshot_timeout(
+            std::path::Path::new("cmd"),
+            &["/c", "ping -n 30 127.0.0.1 >nul"],
+            std::path::Path::new("."),
+            &[],
+            "timeout-test",
+            2,
+        )
+        .expect("spawn must work");
+        assert!(out.is_none(), "a 30s child must be reported as timed out");
+        assert!(start.elapsed().as_secs() < 10, "the child must be killed promptly");
+    }
+
+    #[test]
+    fn oneshot_timeout_returns_output_for_a_fast_child() {
+        let out = run_oneshot_timeout(
+            std::path::Path::new("cmd"),
+            &["/c", "echo hello"],
+            std::path::Path::new("."),
+            &[],
+            "fast-test",
+            30,
+        )
+        .expect("spawn must work")
+        .expect("a fast child must not time out");
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("hello"));
     }
 }
