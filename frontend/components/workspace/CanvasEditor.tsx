@@ -15,6 +15,11 @@ const NEW_BLOCK_H = 50;
 export const DEFAULT_BRUSH_WIDTH = 28; // clean-brush stroke width (image px)
 const MARK_MIN_DIST = 3; // min distance between collected stroke points
 const MARK_ERASE_PAD = 10; // bbox tolerance when erasing marks
+/** Visual/erase pad around stored mark polygons — mirrors the backend's
+    BRUSH_EXTRA_PAD_PX (the cleaner inflates the stored polygon by this
+    much before inpainting). Rendered via a paint-order stroke so the mask
+    view shows the TRUE erased area. */
+const BRUSH_MASK_PAD_PX = 4;
 // Polygon outline roughly doubles the point count — keep the centerline
 // short enough that the stored polygon stays under the backend 2000 cap.
 const MAX_STROKE_POINTS = 950;
@@ -801,7 +806,12 @@ export const CanvasEditor = memo(function CanvasEditor({
                 points={m.points.map((p) => p.join(",")).join(" ")}
                 fill={tool === "eraser" ? "var(--danger)" : "var(--primary)"}
                 stroke={tool === "eraser" ? "var(--danger)" : "var(--primary-strong)"}
-                strokeWidth={2}
+                // The stored polygon is the painted centerline outline; the
+                // cleaner inflates it by BRUSH_EXTRA_PAD_PX. paint-order
+                // draws the 2*pad stroke UNDER the fill, so the rendered
+                // shape is exactly the area Clean will erase.
+                strokeWidth={2 * BRUSH_MASK_PAD_PX}
+                paintOrder="stroke"
                 opacity={tool === "eraser" ? 0.7 : 0.45}
                 style={{ pointerEvents: tool === "eraser" ? "all" : "none" }}
                 onPointerDown={(e) => {
