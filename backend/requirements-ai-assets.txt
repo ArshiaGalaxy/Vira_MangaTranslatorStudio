@@ -8,3 +8,14 @@
 # --asset-dest points at. Verify sha256 with:
 #   Get-FileHash lama.onnx -Algorithm SHA256
 https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/v1.0.0/lama.onnx|lama.onnx|351e481e287f345b7fbfd026068cfb9ec0c7f24b440e6501458ebe54a833d1a1
+#
+# PP-OCRv6 ONNX models (official PaddlePaddle exports, Apache-2.0), pinned
+# to the ocr-models-v1 release. Subpath filenames land them as
+# ocr/<model>/inference.onnx|yml under --asset-dest (search order #3 in
+# comic_translator.ocr_models_dir).
+https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/ocr-models-v1/PP-OCRv6_medium_det.onnx|ocr/PP-OCRv6_medium_det/inference.onnx|eb13b44b25bb36f89528b68720af8a61d9cf381176107f465db1757b65d086e1
+https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/ocr-models-v1/PP-OCRv6_medium_det.yml|ocr/PP-OCRv6_medium_det/inference.yml|7298d5ead546584af2504d03355f881ac7a7bc0eb1e282d3e159277c1d0af871
+https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/ocr-models-v1/PP-OCRv6_medium_rec.onnx|ocr/PP-OCRv6_medium_rec/inference.onnx|9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba
+https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/ocr-models-v1/PP-OCRv6_medium_rec.yml|ocr/PP-OCRv6_medium_rec/inference.yml|991b700facf5b50a7de193468207d5f4255b538dde0d312ae3b7c7a9b6873129
+https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/ocr-models-v1/PP-LCNet_x1_0_textline_ori.onnx|ocr/PP-LCNet_x1_0_textline_ori/inference.onnx|38aa97cd4be591e0ad304e659f07ba30d946f27a63315433f6659c69c8778345
+https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/ocr-models-v1/PP-LCNet_x1_0_textline_ori.yml|ocr/PP-LCNet_x1_0_textline_ori/inference.yml|8d5120d0e1a30a9df7ed46aa9119da3796ed066777089d1c1d705f132d5e90f9
