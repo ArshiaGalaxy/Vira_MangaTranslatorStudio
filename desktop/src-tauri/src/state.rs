@@ -123,6 +123,17 @@ pub struct Event {
     pub update: Option<UpdateInfo>,
 }
 
+/// Out-of-band launcher notice on `vira://notice` (spec 6.8).
+///
+/// Deliberately not an `Event`: `vira://event` is stage-bearing and would
+/// repaint the bootstrap checklist.
+#[derive(Clone, serde::Serialize)]
+pub struct Notice {
+    pub kind: String,
+    pub message: String,
+    pub restarts: u32,
+}
+
 impl Event {
     pub fn new(stage: Stage, message: impl Into<String>) -> Self {
         Self {
@@ -205,6 +216,11 @@ pub struct SharedState {
     pub job_handle: AtomicUsize,
     /// Child processes in tree-kill order.
     pub spawned: Mutex<Vec<proc::Tracked>>,
+    /// Set by `proc::cleanup_all`: a shutting-down launcher must not restart
+    /// Django. Reset by `begin_start`.
+    pub stopping: AtomicBool,
+    /// Bumped by `begin_start`: a supervisor from an older Start must exit.
+    pub start_generation: AtomicU32,
     setup_running: AtomicBool,
     starting: AtomicBool,
 }
@@ -231,6 +247,8 @@ impl SharedState {
             frontend_port: AtomicU32::new(0),
             job_handle: AtomicUsize::new(0),
             spawned: Mutex::new(Vec::new()),
+            stopping: AtomicBool::new(false),
+            start_generation: AtomicU32::new(0),
             setup_running: AtomicBool::new(false),
             starting: AtomicBool::new(false),
         }
@@ -306,7 +324,14 @@ impl SharedState {
         self.setup_running.store(false, Ordering::SeqCst);
     }
     pub fn begin_start(&self) -> bool {
-        self.starting.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+        let began = self.starting.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+        if began {
+            // A new Start owns a new supervisor generation; the stopping flag
+            // from the previous session must not end it immediately.
+            self.stopping.store(false, Ordering::SeqCst);
+            self.start_generation.fetch_add(1, Ordering::SeqCst);
+        }
+        began
     }
     pub fn end_start(&self) {
         self.starting.store(false, Ordering::SeqCst);

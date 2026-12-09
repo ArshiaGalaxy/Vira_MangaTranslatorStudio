@@ -347,6 +347,9 @@ pub fn track(
 /// Kill every tracked child (by PID tree) and terminate the job object.
 pub fn cleanup_all(state: &Mutex<crate::state::SharedState>) {
     let guard = state.lock().unwrap();
+    // Tell any supervisor that this shutdown is deliberate: it must not
+    // restart Django after we killed it.
+    guard.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
     {
         let spawned = guard.spawned.lock().unwrap();
         for t in spawned.iter() {

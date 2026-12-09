@@ -5,9 +5,11 @@ use crate::paths::{append_log_line, patch_next_manifest};
 use crate::ports;
 use crate::proc::{self, SpawnSpec};
 use crate::runtime;
-use crate::state::{Event, SharedState, Stage};
-use std::sync::atomic::Ordering;
+use crate::state::{Event, Notice, SharedState, Stage};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::Emitter;
 use tauri::Manager;
 
 type StageErr = (Stage, String, String);
@@ -21,6 +23,71 @@ fn fail(state: &Mutex<SharedState>, stage: Stage, title: String, detail: String)
 /// Preferred ports; bumped upward automatically when occupied.
 const PREFERRED_BACKEND: u16 = 8642;
 const PREFERRED_FRONTEND: u16 = 3142;
+
+/// Rolling restart budget: at most `max` restarts in any `window`.
+pub(super) struct RestartBudget {
+    window: Duration,
+    max: u32,
+    times: Vec<Instant>,
+}
+
+impl RestartBudget {
+    pub(super) fn new(max: u32, window: Duration) -> Self {
+        Self { window, max, times: Vec::new() }
+    }
+
+    /// Prune entries older than the window; true (and record `now`) when a
+    /// restart is still allowed.
+    pub(super) fn allow(&mut self, now: Instant) -> bool {
+        self.times.retain(|t| now.duration_since(*t) <= self.window);
+        if (self.times.len() as u32) < self.max {
+            self.times.push(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.times.len()
+    }
+}
+
+pub(super) enum SuperviseOutcome {
+    Stopped,
+    GaveUp,
+}
+
+/// The whole supervision policy, made pure by injected actions so it is
+/// testable without a Tauri app or a real child process.
+///
+///   wait_exit  — block until the current child has exited
+///   restart    — spawn + wait_health; Ok = healthy again
+///   notify     — called after a successful restart with the budget count
+pub(super) fn supervise_loop(
+    stopping: &AtomicBool,
+    budget: &mut RestartBudget,
+    mut wait_exit: impl FnMut(),
+    mut restart: impl FnMut() -> Result<(), String>,
+    mut notify: impl FnMut(usize),
+) -> SuperviseOutcome {
+    loop {
+        wait_exit();
+        if stopping.load(Ordering::SeqCst) {
+            return SuperviseOutcome::Stopped;
+        }
+        if !budget.allow(Instant::now()) {
+            return SuperviseOutcome::GaveUp;
+        }
+        match restart() {
+            Ok(()) => notify(budget.count()),
+            Err(detail) => {
+                append_log_line(&format!("[supervisor] restart failed: {detail}"));
+                return SuperviseOutcome::GaveUp;
+            }
+        }
+    }
+}
 
 /// Entry point (spawns worker thread).
 pub fn run_start(app: tauri::AppHandle) {
@@ -147,27 +214,7 @@ fn start_flow(app: &tauri::AppHandle, state: &Mutex<SharedState>) -> Result<(), 
         let guard = state.lock().unwrap();
         guard.emit(&Event::new(Stage::Backend, "Starting translator service…").progress(12));
     }
-    let mut django = proc::spawn_tracked(
-        &SpawnSpec {
-            program: py.clone(),
-            args: vec![
-                "-u".into(),
-                "manage.py".into(),
-                "runserver".into(),
-                "--noreload".into(),
-                format!("127.0.0.1:{backend_port}"),
-            ],
-            cwd: backend_dir.clone(),
-            env: env.clone(),
-            label: "Django".into(),
-        },
-        |line| append_log_line(&line),
-    )
-    .map_err(|e| (Stage::Backend, "Translator service failed to start".into(), format!("spawn error: {e}")))?;
-    {
-        let guard = state.lock().unwrap();
-        guard.spawned.lock().unwrap().push(proc::Tracked::new(django.id(), "Django"));
-    }
+    let mut django = spawn_backend(state)?;
     {
         let pid = django.id();
         wait_health(
@@ -290,7 +337,129 @@ fn start_flow(app: &tauri::AppHandle, state: &Mutex<SharedState>) -> Result<(), 
         )
         .progress(100));
     }
+
+    // ── Backend supervision (spec 6.8) ────────────────────────────────────
+    // The Django child now belongs to the supervisor thread: it waits for its
+    // exit and restarts it (bounded by the budget) while the studio stays open.
+    {
+        let generation = state.lock().unwrap().start_generation.load(Ordering::SeqCst);
+        let app2 = app.clone();
+        std::thread::spawn(move || run_supervisor(app2, django, generation));
+    }
     Ok(())
+}
+
+/// Rebuild the runserver SpawnSpec from SharedState and spawn Django,
+/// pushing its Tracked entry. Used by start_flow AND the supervisor.
+fn spawn_backend(state: &Mutex<SharedState>) -> Result<std::process::Child, StageErr> {
+    let (payload, secret, backend_port, frontend_port) = {
+        let guard = state.lock().unwrap();
+        // Bind inside the block so temporary guards drop before `guard`.
+        let quad = (
+            guard.payload_root.lock().unwrap().clone(),
+            guard.secret_key.lock().unwrap().clone(),
+            guard.backend_port.load(Ordering::SeqCst) as u16,
+            guard.frontend_port.load(Ordering::SeqCst) as u16,
+        );
+        quad
+    };
+    let payload = payload.ok_or((
+        Stage::Backend,
+        "Runtime missing".into(),
+        "Application files missing.".into(),
+    ))?;
+    let roots = crate::paths::resolve_roots(payload);
+    let backend_dir = runtime::backend_dir(&roots);
+    let py = runtime::python_exe(&roots).ok_or((
+        Stage::Backend,
+        "Runtime missing".into(),
+        "Bundled Python runtime missing.".into(),
+    ))?;
+    let env = runtime::python_env(&roots, &secret, backend_port, frontend_port);
+    let child = proc::spawn_tracked(
+        &SpawnSpec {
+            program: py,
+            args: vec![
+                "-u".into(),
+                "manage.py".into(),
+                "runserver".into(),
+                "--noreload".into(),
+                format!("127.0.0.1:{backend_port}"),
+            ],
+            cwd: backend_dir,
+            env,
+            label: "Django".into(),
+        },
+        |line| append_log_line(&line),
+    )
+    .map_err(|e| {
+        (
+            Stage::Backend,
+            "Translator service failed to start".into(),
+            format!("spawn error: {e}"),
+        )
+    })?;
+    {
+        let guard = state.lock().unwrap();
+        guard.spawned.lock().unwrap().push(proc::Tracked::new(child.id(), "Django"));
+    }
+    Ok(child)
+}
+
+/// Watch the Django child; restart it while the studio is open (spec 6.8).
+fn run_supervisor(app: tauri::AppHandle, child: std::process::Child, generation: u32) {
+    let state = app.state::<Mutex<SharedState>>();
+    let stop_mirror = AtomicBool::new(false);
+    let current = Mutex::new(Some(child));
+    let mut budget = RestartBudget::new(3, Duration::from_secs(600));
+
+    let outcome = supervise_loop(
+        &stop_mirror,
+        &mut budget,
+        || {
+            {
+                let mut slot = current.lock().unwrap();
+                if let Some(child) = slot.as_mut() {
+                    let _ = child.wait();
+                }
+            }
+            // Superseded by a newer Start, or shutting down: never restart.
+            let guard = state.lock().unwrap();
+            if guard.stopping.load(Ordering::SeqCst)
+                || guard.start_generation.load(Ordering::SeqCst) != generation
+            {
+                stop_mirror.store(true, Ordering::SeqCst);
+            }
+        },
+        || {
+            let mut child = spawn_backend(&state)
+                .map_err(|(_, title, detail)| format!("{title}: {detail}"))?;
+            let port = state.lock().unwrap().backend_port.load(Ordering::SeqCst) as u16;
+            wait_health(port, "/api/fonts", "Translator service", &mut child)?;
+            *current.lock().unwrap() = Some(child);
+            Ok(())
+        },
+        |count| {
+            let message = format!("Django restarted (restart #{count} within 10 min)");
+            append_log_line(&format!("[supervisor] {message}"));
+            let notice = Notice {
+                kind: "backend_restarted".into(),
+                message,
+                restarts: count as u32,
+            };
+            let _ = app.emit("vira://notice", notice);
+        },
+    );
+
+    if matches!(outcome, SuperviseOutcome::GaveUp) {
+        let n = budget.count();
+        fail(
+            &state,
+            Stage::Backend,
+            "Backend keeps stopping — see logs".into(),
+            format!("{n} restarts were attempted within 10 minutes. See the logs folder."),
+        );
+    }
 }
 
 fn truncate_out(out: &std::process::Output, limit: usize) -> String {
@@ -320,5 +489,80 @@ fn navigate_to(app: &tauri::AppHandle, url: &str) {
     if let Some(win) = app.get_webview_window("main") {
         let js = format!("location.replace('{}')", url);
         let _ = win.eval(&js);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    #[test]
+    fn budget_allows_three_restarts_inside_the_window() {
+        let mut b = RestartBudget::new(3, Duration::from_secs(600));
+        let t0 = Instant::now();
+        assert!(b.allow(t0));
+        assert!(b.allow(t0 + Duration::from_secs(10)));
+        assert!(b.allow(t0 + Duration::from_secs(20)));
+        assert!(!b.allow(t0 + Duration::from_secs(30)), "the 4th restart must be denied");
+    }
+
+    #[test]
+    fn budget_window_rolls_forward() {
+        let mut b = RestartBudget::new(3, Duration::from_secs(600));
+        let t0 = Instant::now();
+        assert!(b.allow(t0));
+        assert!(b.allow(t0 + Duration::from_secs(10)));
+        assert!(b.allow(t0 + Duration::from_secs(20)));
+        // Everything is now older than the window: the budget refills.
+        assert!(b.allow(t0 + Duration::from_secs(700)));
+        assert_eq!(b.count(), 1);
+    }
+
+    #[test]
+    fn supervisor_gives_up_after_the_budget_is_exhausted() {
+        let stopping = AtomicBool::new(false);
+        let mut b = RestartBudget::new(3, Duration::from_secs(600));
+        let mut exits = 0;
+        let mut restarts = 0;
+        let out = supervise_loop(
+            &stopping, &mut b,
+            || exits += 1,                 // every child exits immediately
+            || { restarts += 1; Ok(()) },
+            |_| {},
+        );
+        assert!(matches!(out, SuperviseOutcome::GaveUp));
+        assert_eq!(restarts, 3, "exactly the budget may restart");
+    }
+
+    #[test]
+    fn supervisor_stops_without_restarting_when_shutting_down() {
+        let stopping = AtomicBool::new(true);
+        let mut b = RestartBudget::new(3, Duration::from_secs(600));
+        let mut restarts = 0;
+        let out = supervise_loop(
+            &stopping, &mut b,
+            || {},
+            || { restarts += 1; Ok(()) },
+            |_| {},
+        );
+        assert!(matches!(out, SuperviseOutcome::Stopped));
+        assert_eq!(restarts, 0);
+    }
+
+    #[test]
+    fn a_failed_restart_ends_the_loop_instead_of_spinning() {
+        let stopping = AtomicBool::new(false);
+        let mut b = RestartBudget::new(3, Duration::from_secs(600));
+        let mut restarts = 0;
+        let out = supervise_loop(
+            &stopping, &mut b,
+            || {},
+            || { restarts += 1; Err("spawn error: boom".into()) },
+            |_| {},
+        );
+        assert!(matches!(out, SuperviseOutcome::GaveUp));
+        assert_eq!(restarts, 1);
     }
 }
