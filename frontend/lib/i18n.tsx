@@ -360,6 +360,29 @@ export const dict = {
   "ws.exportVariant": { en: "Export type", fa: "نوع خروجی" },
   "ws.imageFormat": { en: "Image format", fa: "قالب تصویر" },
   "ws.previewUnavailable": { en: "Preview unavailable", fa: "پیش‌نمایش در دسترس نیست" },
+  "ws.ocrHealth.notInstalled": {
+    en: "Automatic text extraction is not installed yet. Install AI to enable it.",
+    fa: "تشخیص خودکار متن هنوز نصب نیست. با نصب ابزار AI فعال می‌شود.",
+  },
+  "ws.ocrHealth.avx": {
+    en: "This processor lacks AVX, so automatic text extraction is unavailable. You can type bubble text manually and translate as usual.",
+    fa: "پردازندهٔ این رایانه از AVX پشتیبانی نمی‌کند و استخراج خودکار متن در دسترس نیست. می‌توانید متن حباب‌ها را دستی وارد و ترجمه کنید.",
+  },
+  "ws.ocrHealth.broken": { en: "The OCR engine cannot run on this computer.", fa: "موتور تشخیص متن (OCR) روی این سیستم اجرا نمی‌شود." },
+  "ws.ocrHealth.models": { en: "The OCR language models have not been downloaded.", fa: "مدل‌های زبانی OCR دانلود نشده‌اند." },
+  "ws.ocrHealth.runtime": { en: "Application files are damaged — reinstall Vira.", fa: "فایل‌های برنامه آسیب دیده‌اند — برنامه را دوباره نصب کنید." },
+  "ws.ocrHealth.unknown": { en: "The OCR engine is not available.", fa: "موتور تشخیص متن در دسترس نیست." },
+  "ws.ocrHealth.fixInstall": { en: "Install AI", fa: "نصب AI" },
+  "ws.ocrHealth.fixRetry": { en: "Try again", fa: "تلاش دوباره" },
+  "ws.ocrHealth.hint": {
+    en: "To repair, press Install AI again on the computer where Vira is installed.",
+    fa: "برای تعمیر، روی رایانه‌ای که ویرا روی آن نصب است، Install AI را دوباره بزنید.",
+  },
+  "ws.ocrHealth.checking": { en: "Checking the OCR engine…", fa: "در حال بررسی موتور OCR…" },
+  "ws.ocrHealth.restarted": {
+    en: "The server restarted — if the problem continues, refresh the page.",
+    fa: "سرور دوباره راه‌اندازی شد — اگر مشکل ادامه داشت، صفحه را تازه کنید.",
+  },
   "transfer.title": { en: "OCR text / translations", fa: "متن OCR / ترجمه‌ها" },
   "transfer.export": { en: "Export originals & translations (.json)", fa: "خروجی متن اصلی و ترجمه‌ها (.json)" },
   "transfer.promptTitle": {

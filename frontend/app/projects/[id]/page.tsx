@@ -43,6 +43,7 @@ import { BlockPanel } from "@/components/workspace/BlockPanel";
 import { GuideModal } from "@/components/workspace/GuideModal";
 import { WatermarkModal } from "@/components/workspace/WatermarkModal";
 import { ChapterImportModal } from "@/components/workspace/ChapterImportModal";
+import { OcrHealthBanner } from "@/components/OcrHealthBanner";
 
 const TRANSLATE_PROVIDERS = [
   { value: "openrouter", label: "OpenRouter" },
@@ -1488,6 +1489,8 @@ export default function WorkspacePage() {
 
         </div>
       </div>
+
+      <OcrHealthBanner />
 
       <JobBar job={job} running={running} showLogs={showLogs} setShowLogs={setShowLogs} onCancel={cancelJob} />
 

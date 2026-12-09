@@ -16,6 +16,35 @@ export class ApiError extends Error {
   }
 }
 
+// Spec 6.6 mandates this Persian copy; api.ts has no locale context, so it is
+// hard-coded here (the banner itself is translated via i18n).
+const NETWORK_ERROR = "اتصال به سرور برقرار نشد. چند لحظه بعد دوباره تلاش کنید.";
+const SERVER_ERROR = "خطای داخلی سرور — لاگ برنامه را ببینید";
+
+/** The server's own sentence, when it sent one (`{ "error": "…" }`). */
+function serverSentence(data: unknown): string | null {
+  if (
+    typeof data === "object" &&
+    data !== null &&
+    typeof (data as { error?: unknown }).error === "string"
+  ) {
+    return (data as { error: string }).error;
+  }
+  return null;
+}
+
+/** The old `k: v · k: v` rendering, or null when there is nothing to show. */
+function joinedDetail(data: unknown): string | null {
+  if (typeof data !== "object" || data === null) {
+    return data == null ? null : String(data);
+  }
+  return (
+    Object.entries(data)
+      .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
+      .join(" · ") || null
+  );
+}
+
 async function request<T>(
   path: string,
   options: RequestInit & { json?: unknown } = {},
@@ -35,26 +64,26 @@ async function request<T>(
     if (token) headers["X-CSRFToken"] = token;
   }
 
-  const res = await fetch(normalized, {
-    ...rest,
-    method,
-    headers,
-    credentials: "include",
-    body: json !== undefined ? JSON.stringify(json) : rest.body,
-  });
+  let res: Response;
+  try {
+    res = await fetch(normalized, {
+      ...rest,
+      method,
+      headers,
+      credentials: "include",
+      body: json !== undefined ? JSON.stringify(json) : rest.body,
+    });
+  } catch {
+    throw new ApiError(0, NETWORK_ERROR);
+  }
 
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     try {
       const data = await res.json();
-      detail =
-        typeof data === "object" && data !== null
-          ? Object.entries(data)
-              .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
-              .join(" · ") || detail
-          : String(data);
+      detail = serverSentence(data) ?? joinedDetail(data) ?? detail;
     } catch {
-      /* keep default */
+      if (res.status >= 500) detail = SERVER_ERROR;
     }
     throw new ApiError(res.status, detail);
   }
@@ -77,27 +106,28 @@ export const api = {
     const token = getCookie("csrftoken");
     const normalized =
       path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
-    const res = await fetch(normalized, {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        ...(token ? { "X-CSRFToken": token } : {}),
-      },
-      body: form,
-    });
+    let res: Response;
+    try {
+      res = await fetch(normalized, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...(token ? { "X-CSRFToken": token } : {}),
+        },
+        body: form,
+      });
+    } catch {
+      throw new ApiError(0, NETWORK_ERROR);
+    }
     if (!res.ok) {
       let detail = `${res.status} ${res.statusText}`;
       const text = await res.text();
       try {
         const data = JSON.parse(text);
-        detail =
-          typeof data === "object" && data !== null
-            ? Object.entries(data)
-                .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
-                .join(" · ") || detail
-            : String(data);
+        detail = serverSentence(data) ?? joinedDetail(data) ?? detail;
       } catch {
-        if (text) detail = `${detail} — ${text.slice(0, 300)}`;
+        if (res.status >= 500) detail = SERVER_ERROR;
+        else if (text) detail = `${detail} — ${text.slice(0, 300)}`;
       }
       throw new ApiError(res.status, detail);
     }
