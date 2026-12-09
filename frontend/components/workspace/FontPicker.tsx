@@ -131,14 +131,17 @@ export function FontPicker({ fonts, value, onChange, emptyLabel, defaultPreviewN
           <div
             role="listbox"
             aria-label={t("ws.font")}
-            className="absolute inset-x-0 z-30 mt-1 max-h-64 overflow-y-auto rounded-xl border border-line bg-elev p-1 shadow-lg"
+            className="absolute inset-x-0 z-30 mt-1 max-h-64 overflow-y-auto rounded-xl border border-line bg-elev p-1 text-ink shadow-lg"
           >
+            {/* The empty option must not carry `text-base`: --color-base
+                hijacks that utility into color:var(--bg) (the page
+                background) — invisible on this listbox. */}
             <button
               type="button"
               role="option"
               aria-selected={!currentStem}
               onClick={() => pick("")}
-              className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-start text-base hover:bg-surface3"
+              className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-start hover:bg-surface3"
             >
               {effectiveEmptyLabel}
             </button>
@@ -158,7 +161,7 @@ export function FontPicker({ fonts, value, onChange, emptyLabel, defaultPreviewN
                 >
                   <span className="truncate">{SAMPLE}</span>
                 </span>
-                <span className="shrink-0 font-mono text-[10px] text-faint">{f.name}</span>
+                <span className="shrink-0 font-mono text-[10px] text-muted">{f.name}</span>
               </button>
             ))}
             {/* Fonts set outside this list (e.g. by import) keep appearing even

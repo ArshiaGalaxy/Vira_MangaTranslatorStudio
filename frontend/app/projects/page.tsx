@@ -124,7 +124,7 @@ export default function ProjectsPage() {
               <h1 className="font-display text-3xl font-extrabold tracking-tight sm:text-4xl">{t("dash.myProjects")}</h1>
               {projects && <span className="rounded-full border border-line bg-elev px-3 py-1 text-sm font-semibold text-muted">{number(projects.length)}</span>}
             </div>
-            <p className="mt-3 text-sm leading-relaxed text-muted sm:text-base">{t("dash.libraryIntro")}</p>
+            <p className="mt-3 text-sm leading-relaxed text-muted sm:text-[16px]">{t("dash.libraryIntro")}</p>
           </div>
           <Btn onClick={() => openCreate()} className="min-h-11"><Plus size={18} />{t("dash.newProject")}</Btn>
         </div>
