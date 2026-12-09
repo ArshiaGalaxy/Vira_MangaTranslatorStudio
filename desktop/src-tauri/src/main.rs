@@ -10,6 +10,7 @@ mod ai;
 mod commands;
 mod health;
 mod jobobj;
+mod ocr;
 mod paths;
 mod ports;
 mod proc;

@@ -6,6 +6,7 @@
 use crate::paths::{append_log_line, resolve_roots};
 use crate::runtime;
 use crate::state::{AiState, Event, SharedState, Stage};
+use crate::ocr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::Manager;
@@ -107,6 +108,41 @@ pub fn run_bootstrap(app: tauri::AppHandle) {
             }
             if let Err(e) = runtime::ensure_python_env(&state.lock().unwrap(), &roots) {
                 return Err(format!("Python environment setup failed: {e}"));
+            }
+
+            // ── OCR health (spec 6.4): warns, never blocks Start ─────────
+            {
+                let guard = state.lock().unwrap();
+                guard.emit(
+                    &Event::new(Stage::OcrHealth, "Checking the OCR engine…")
+                        .progress(60),
+                );
+            }
+            {
+                // Same environment reads as start_flow; `roots`/`secret` are
+                // already resolved above, only the ports come from the atomics.
+                let (bp, fp) = {
+                    let guard = state.lock().unwrap();
+                    (
+                        guard.backend_port.load(Ordering::SeqCst) as u16,
+                        guard.frontend_port.load(Ordering::SeqCst) as u16,
+                    )
+                };
+                if let Some(py) = runtime::python_exe(&roots) {
+                    let backend_dir = runtime::backend_dir(&roots);
+                    let env = runtime::python_env(&roots, &secret, bp, fp);
+                    let health = ocr::run(&py, &backend_dir, &env);
+                    append_log_line(&format!(
+                        "ocr health: {} ({}) {}",
+                        health.status, health.reason, health.detail
+                    ));
+                    let guard = state.lock().unwrap();
+                    guard.emit(
+                        &Event::new(Stage::OcrHealth, ocr::health_line(&health.reason))
+                            .reason(health.reason.as_str())
+                            .progress(60),
+                    );
+                }
             }
 
             // ── Ready ──────────────────────────────────────────────────────

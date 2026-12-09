@@ -1,7 +1,7 @@
 /* Vira launcher UI wiring: consumes `vira://event` messages from Rust. */
 "use strict";
 
-const stageOrder = ["paths", "data", "secrets", "runtimes", "pythonenv"];
+const stageOrder = ["paths", "data", "secrets", "runtimes", "pythonenv", "ocrhealth"];
 const $ = (id) => document.getElementById(id);
 
 const els = {
@@ -64,6 +64,14 @@ function markStage(name, cls) {
   if (!li) return;
   li.classList.remove("active", "done", "error");
   if (cls) li.classList.add(cls);
+}
+
+/** Mark every row done except rows holding a final verdict (e.g. OCR health). */
+function markSetupDone() {
+  stageOrder.forEach((s) => {
+    const li = stageRows()[s];
+    if (li && !li.dataset.final) markStage(s, "done");
+  });
 }
 
 function setError(title, detail) {
@@ -176,7 +184,13 @@ async function init() {
   }
   els.retry.addEventListener("click", () => {
     clearError();
-    stageOrder.forEach((s) => markStage(s, null));
+    stageOrder.forEach((s) => {
+      const li = stageRows()[s];
+      if (li) delete li.dataset.final;
+      markStage(s, null);
+    });
+    const ocrRow = stageRows().ocrhealth;
+    if (ocrRow) ocrRow.lastChild.textContent = "OCR engine: checking…";
     setProgress(0);
     invoke("retry_setup");
   });
@@ -258,6 +272,7 @@ const stageTitles = {
   secrets: "Loading settings",
   runtimes: "Verifying built-in runtimes",
   pythonenv: "Preparing Python libraries",
+  ocrhealth: "Checking the OCR engine",
   ready: "Ready",
   starting: "Starting the studio",
   ports: "Allocating local ports",
@@ -277,6 +292,7 @@ function handleMessage(payload) {
   const rawStage = payload.stage;
   const stage =
     rawStage === "python_env" ? "pythonenv"
+    : rawStage === "ocr_health" ? "ocrhealth"
     : rawStage === "ai_install" ? "aiinstall"
     : rawStage;
   const { message, detail, progress, error, ai, update: upd } = payload;
@@ -291,8 +307,20 @@ function handleMessage(payload) {
     case "secrets": for (const s of stageBefore("secrets")) markStage(s, "done"); markStage("secrets", "active"); break;
     case "runtimes": for (const s of stageBefore("runtimes")) markStage(s, "done"); markStage("runtimes", "active"); break;
     case "pythonenv": for (const s of stageBefore("pythonenv")) markStage(s, "done"); markStage("pythonenv", "active"); break;
+    case "ocrhealth": {
+      const li = stageRows().ocrhealth;
+      for (const s of stageBefore("ocrhealth")) markStage(s, "done");
+      if (li) {
+        li.dataset.final = "1"; // "ready" must not overwrite this verdict
+        li.classList.remove("active", "done", "error");
+        if (payload.reason === "ok") li.classList.add("done");
+        else if (payload.reason !== "not_installed") li.classList.add("error");
+        if (message) li.lastChild.textContent = message;
+      }
+      break;
+    }
     case "ready": {
-      stageOrder.forEach((s) => markStage(s, "done"));
+      markSetupDone();
       markStage("ready", "done");
       els.title.textContent = "Ready";
       els.start.disabled = false;
@@ -308,7 +336,7 @@ function handleMessage(payload) {
     case "frontend":
     case "app": {
       els.title.textContent = stageTitles[stage] || "Starting the studio";
-      stageOrder.forEach((s) => markStage(s, "done"));
+      markSetupDone();
       markStage("ready", "done");
       break;
     }
@@ -329,7 +357,7 @@ function handleMessage(payload) {
         setAiState("installed");
         // Hand the screen back to the normal checklist, fully ticked.
         setAiMode(false);
-        stageOrder.forEach((s) => markStage(s, "done"));
+        markSetupDone();
         markStage("ready", "done");
         els.message.textContent =
           message || "AI libraries installed — press Start to open the studio.";

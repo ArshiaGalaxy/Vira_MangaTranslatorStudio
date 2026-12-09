@@ -14,6 +14,7 @@ pub enum Stage {
     Secrets,
     Runtimes,
     PythonEnv,
+    OcrHealth,
     Ready,
     Starting,
     Ports,
@@ -112,6 +113,10 @@ pub struct Event {
     pub progress: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<bool>,
+    /// Stage-neutral payload (e.g. an OCR health reason code). `emit` never
+    /// reads it, so it cannot mutate the stage or mark the snapshot failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai: Option<AiProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,6 +131,7 @@ impl Event {
             detail: None,
             progress: None,
             error: None,
+            reason: None,
             ai: None,
             update: None,
         }
@@ -140,6 +146,10 @@ impl Event {
     }
     pub fn error(mut self, e: bool) -> Self {
         self.error = Some(e);
+        self
+    }
+    pub fn reason(mut self, r: impl Into<String>) -> Self {
+        self.reason = Some(r.into());
         self
     }
     pub fn ai(mut self, a: AiProgress) -> Self {
