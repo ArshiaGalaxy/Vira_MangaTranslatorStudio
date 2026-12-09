@@ -11,11 +11,13 @@ Run:
 """
 
 import contextlib
+import hashlib
 import io
 import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -224,3 +226,114 @@ class TotalRecordTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class WheelBundleTests(unittest.TestCase):
+    """One archive replaces ~104 individual downloads; a bundle failure must
+    WARN and fall back to the per-wheel path, never block the install."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.d = self._tmp.name
+        self.dest = os.path.join(self.d, "wheels")
+        os.makedirs(self.dest, exist_ok=True)
+        self.req = os.path.join(self.d, "requirements-ai.txt")
+        with open(self.req, "w", encoding="utf-8") as fh:
+            fh.write("demo==1.0\n")
+        self.bundle = os.path.join(self.d, "vira-ai-wheels.zip")
+
+    @staticmethod
+    def _make_bundle(path, names):
+        import zipfile
+        with zipfile.ZipFile(path, "w") as zf:
+            for n in names:
+                zf.writestr(n, b"wheel-bytes")
+            zf.writestr("README.txt", b"not a wheel")
+
+    def test_extract_keeps_only_wheels(self):
+        self._make_bundle(self.bundle, ["a-1.0-py3-none-any.whl",
+                                       "b-2.0-cp310-cp310-win_amd64.whl"])
+        n = ai_fetch.extract_wheel_bundle(self.bundle, self.dest)
+        self.assertEqual(n, 2)
+        self.assertEqual(
+            sorted(os.listdir(self.dest)),
+            ["a-1.0-py3-none-any.whl", "b-2.0-cp310-cp310-win_amd64.whl"],
+        )
+
+    def test_extract_never_escapes_the_dest_dir(self):
+        import zipfile
+        with zipfile.ZipFile(self.bundle, "w") as zf:
+            zf.writestr("../evil.whl", b"x")
+            zf.writestr("ok-1.0-py3-none-any.whl", b"x")
+        ai_fetch.extract_wheel_bundle(self.bundle, self.dest)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "evil.whl")))
+        self.assertTrue(os.path.exists(os.path.join(self.dest, "ok-1.0-py3-none-any.whl")))
+
+    def test_bundle_failure_warns_and_continues(self):
+        spec = os.path.join(self.d, "bundle.txt")
+        with open(spec, "w", encoding="utf-8") as fh:
+            fh.write("https://example.com/vira-ai-wheels.zip|vira-ai-wheels.zip|abc\n")
+        wheel = ("demo-1.0-py3-none-any.whl", "https://example.com/demo.whl", None)
+        with mock.patch.object(ai_fetch, "fetch_wheel_bundle",
+                               side_effect=RuntimeError("network")):
+            with mock.patch.object(ai_fetch, "fetch_index", return_value=([wheel], None)):
+                with mock.patch.object(ai_fetch, "probe_size", return_value=0):
+                    with mock.patch.object(ai_fetch, "fetch_one", return_value=123):
+                        code, out = run_main([
+                            "--requirements", self.req, "--dest", self.dest,
+                            "--wheel-bundle", spec,
+                        ])
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN|wheel bundle", out)
+        self.assertIn("ALL_DONE", out)
+
+
+class SubpathAssetTests(unittest.TestCase):
+    """Assets may pin a subpath (ocr/<model>/inference.onnx) so downloads land
+    in the exact layout paddleocr expects. fetch_one must create the parent
+    dirs for both a fresh download and the HTTP-416 resume shortcut."""
+
+    BODY = b"fake-model-bytes"
+
+    def _item(self, tmp):
+        return {
+            "pkg": "ocr/x", "version": "",
+            "filename": "ocr/PP-OCRv6_medium_det/inference.onnx",
+            "url": "https://example.invalid/inference.onnx",
+            "sha256": hashlib.sha256(self.BODY).hexdigest(),
+            "size": 0, "dest": tmp,
+        }
+
+    def _prog(self):
+        return mock.Mock(emit=mock.Mock())
+
+    def test_subpath_download_creates_parent_dirs_and_verifies_sha(self):
+        class FakeResp:
+            status = 200
+            headers = {"Content-Length": str(len(SubpathAssetTests.BODY))}
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1):
+                if getattr(self, "_done", False):
+                    return b""
+                self._done = True
+                return SubpathAssetTests.BODY
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(ai_fetch, "open_url", return_value=FakeResp()):
+            size = ai_fetch.fetch_one(self._item(tmp), tmp, self._prog(), [0])
+            target = Path(tmp) / "ocr" / "PP-OCRv6_medium_det" / "inference.onnx"
+            self.assertTrue(target.is_file())
+            self.assertEqual(size, len(self.BODY))
+            self.assertEqual(target.read_bytes(), self.BODY)
+
+    def test_complete_part_at_subpath_is_promoted_on_416(self):
+        import urllib.error
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "ocr" / "PP-OCRv6_medium_det" / "inference.onnx"
+            target.parent.mkdir(parents=True)
+            (target.parent / (target.name + ".part")).write_bytes(self.BODY)
+            err = urllib.error.HTTPError("https://x", 416, "Requested Range Not Satisfiable", {}, None)
+            with mock.patch.object(ai_fetch, "open_url", side_effect=err):
+                size = ai_fetch.fetch_one(self._item(tmp), tmp, self._prog(), [0])
+            self.assertEqual(size, len(self.BODY))
+            self.assertEqual(target.read_bytes(), self.BODY)

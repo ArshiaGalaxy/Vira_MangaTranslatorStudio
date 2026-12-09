@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resumable, hash-verified wheel pre-fetcher for Vira's AI extras (P0 phase).
 
-Downloads the *directly pinned* wheels from requirements-ai.txt (paddlepaddle,
+Downloads the *directly pinned* wheels from requirements-ai.txt (paddleocr,
 onnxruntime, …) with HTTP Range resume, exponential backoff, and SHA-256
 verification into a persistent cache directory. Partial downloads are kept
 as ``<file>.part`` so interrupted transfers continue across retries AND
@@ -18,6 +18,7 @@ stdout protocol (one record per line, ``|``-separated):
   PROGRESS|<pct>|<i>|<n>|<filename>|<got>|<size>|<done>
   FILE_DONE|<i>|<n>|<filename>|<bytes>
   WARN|<package>|<reason>
+  BUNDLE_DONE|<n_wheels_extracted>
   ALL_DONE|<n_ok>|<bytes>
   ERR|<kind>|<subject>|<message>          kinds: network | verify | setup
 
@@ -205,11 +206,68 @@ def parse_assets(path):
             if len(parts) != 3 or not all(parts):
                 raise ValueError(f"malformed asset line: {line[:120]}")
             url, filename, sha = parts
+            segments = filename.replace("\\", "/").split("/")
+            if filename != filename.strip() or segments[0] == "" or any(s in ("", ".", "..") for s in segments) \
+                    or ":" in filename.split("/")[0]:
+                raise ValueError(f"unsafe asset filename: {line[:120]}")
             assets.append({
                 "pkg": filename, "version": "", "filename": filename,
                 "url": url, "sha256": sha, "size": 0,
             })
     return assets
+
+
+def parse_bundle_spec(path):
+    """Parse the single `url|filename|sha256` line of the wheel bundle spec.
+
+    The bundle is an optimization: it is one zip of wheels that pip later
+    installs normally, so a bad spec or a failed download only warns and
+    falls back to the per-wheel path.
+    """
+    assets = parse_assets(path)
+    if len(assets) != 1:
+        raise ValueError(
+            f"wheel bundle spec must list exactly one archive, found {len(assets)}")
+    return assets[0]
+
+
+def extract_wheel_bundle(zip_path, dest_dir):
+    """Extract top-level ``*.whl`` members of *zip_path* into *dest_dir*.
+
+    Only bare file names are accepted (no path separators), so an archive
+    can never write outside the destination directory. Returns the number
+    of wheels extracted.
+    """
+    count = 0
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            name = info.filename
+            if info.is_dir() or not name.endswith(".whl"):
+                continue
+            if name != os.path.basename(name) or "/" in name or "\\" in name:
+                continue
+            with zf.open(info) as src, open(os.path.join(dest_dir, name), "wb") as dst:
+                while True:
+                    chunk = src.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+            count += 1
+    return count
+
+
+def fetch_wheel_bundle(spec_path, wheels_dir):
+    """Download + verify the bundle next to *wheels_dir* and extract it.
+
+    Raises on any failure so the caller can WARN and continue with the
+    individual-wheel path.
+    """
+    item = parse_bundle_spec(spec_path)
+    cache_dir = os.path.dirname(os.path.abspath(wheels_dir))
+    os.makedirs(cache_dir, exist_ok=True)
+    prog = Progress(0, [item["size"]], 1, 1)
+    fetch_one(item, cache_dir, prog, [item["size"]])
+    return extract_wheel_bundle(os.path.join(cache_dir, item["filename"]), wheels_dir)
 
 
 def fetch_index(index_base, pkg):
@@ -369,6 +427,9 @@ def fetch_one(item, dest_dir, prog, total_box):
     host = urllib.parse.urlparse(url).hostname or ""
     final = os.path.join(dest_dir, filename)
     part = final + ".part"
+    parent = os.path.dirname(final)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     last_err = "unknown"
 
     if os.path.exists(final):
@@ -467,6 +528,9 @@ def main():
                     help="direct-asset spec file (url|filename|sha256 lines)")
     ap.add_argument("--asset-dest",
                     help="directory for the files listed by --assets")
+    ap.add_argument("--wheel-bundle",
+                    help="single-archive wheel bundle spec (url|filename|sha256); "
+                         "extracted into --dest, falls back to per-wheel downloads on failure")
     ap.add_argument("--print-proxy", action="store_true",
                     help="print the effective proxy URL (or 'none') and exit")
     args = ap.parse_args()
@@ -475,7 +539,9 @@ def main():
         return print_proxy()
     if args.requirements and not args.dest:
         ap.error("--dest is required together with --requirements")
-    if not args.requirements and not args.assets:
+    if args.wheel_bundle and not args.dest:
+        ap.error("--dest is required together with --wheel-bundle")
+    if not args.requirements and not args.assets and not args.wheel_bundle:
         ap.error("pass --requirements and/or --assets (unless --print-proxy)")
 
     # Selective proxying: per-host DNS probe decides direct vs tunnel
@@ -496,6 +562,16 @@ def main():
         os.makedirs(args.dest, exist_ok=True)
     if args.asset_dest:
         os.makedirs(args.asset_dest, exist_ok=True)
+
+    # One-archive wheel bundle first: it turns ~104 individual downloads
+    # into one resumable, SHA-verified transfer. Any failure only warns —
+    # the per-wheel path below still completes the install.
+    if args.wheel_bundle:
+        try:
+            n = fetch_wheel_bundle(args.wheel_bundle, args.dest)
+            out("BUNDLE_DONE", n)
+        except Exception as e:  # noqa: BLE001 - optimization, never fatal
+            out("WARN", "wheel bundle", f"{type(e).__name__}: {e}"[:180])
 
     pins = parse_requirements(args.requirements) if args.requirements else []
     if args.requirements and not pins:
