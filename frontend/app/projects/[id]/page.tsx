@@ -1287,10 +1287,11 @@ export default function WorkspacePage() {
   // Pipeline gating: clean → render → export, each step unlocking the next.
   // "Done" is read from the saved artifacts (cleaned/rendered page images),
   // so re-opening a fully processed project keeps every step available.
-  // Any non-SFX block counts as clean work (Clean confirms empty boxes, and
-  // text-but-untranslated ones are always erased) — without this, a project
-  // whose blocks are all untranslated would unlock Render with original text
-  // still baked into the art.
+  // Any non-SFX block counts as clean work (Clean asks before erasing
+  // untranslated blocks; a declined Clean keeps their original text, and
+  // Render empties whatever is still untranslated) — without this, a
+  // project whose blocks are all untranslated would unlock Render with
+  // original text still baked into the art.
   const cleanHasWork =
     blocks.some((b) => b.block_type !== "sfx") || maskMarks.length > 0;
   const cleanDone = pages.some((p) => p.cleaned_image_url) || !cleanHasWork;
@@ -1418,11 +1419,14 @@ export default function WorkspacePage() {
           />
 
           {/* Clean (inpaint originals away). Blocks without a translation
-              trigger a confirm dialog first — the answer decides whether the
-              completely-empty boxes get erased too. */}
+              trigger a confirm dialog first — the answer decides whether
+              untranslated blocks get erased too; "No" erases only the
+              translated regions and keeps the rest visible. */}
           <button
             onClick={() => {
-              const untranslated = project.total_blocks - project.translated_count;
+              const untranslated = blocks.filter(
+                (b) => b.block_type !== "sfx" && !b.translation.trim(),
+              ).length;
               if (untranslated > 0) {
                 setCleanConfirm({ scope: "all", untranslated });
                 return;
@@ -1628,7 +1632,8 @@ export default function WorkspacePage() {
               <div className="flex min-w-0 flex-wrap items-center gap-1 border-s border-line ps-2">
                 {/* Per-page re-clean: erases translated regions + brush marks.
                     Same untranslated-block confirmation as the project-wide
-                    Clean, but counted over this page only. */}
+                    Clean ("No" keeps untranslated originals visible; the
+                    final render empties them), counted over this page only. */}
                 <button
                   onClick={() => {
                     const pageBlocks = blocks.filter(
@@ -1975,8 +1980,9 @@ export default function WorkspacePage() {
       </Modal>}
 
       {/* Clean confirmation — blocks without a translation exist. "Yes, all"
-          also erases the completely-empty boxes (include_empty); "No" cleans
-          only the text-carrying ones. The answer is not persisted. */}
+          erases the untranslated blocks too (include_empty); "No" erases
+          only the translated regions and keeps the rest visible until the
+          final render. The answer is not persisted. */}
       {cleanConfirm && (
         <Modal
           title={t("ws.cleanConfirmTitle")}

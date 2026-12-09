@@ -1,10 +1,13 @@
-"""Clean erases untranslated blocks; empty ones only after confirmation.
+"""Clean erases translated blocks; untranslated ones only on confirmation.
 
-``include_empty`` gates the *completely empty* block class (no original text
-and no translation — e.g. a fresh double-click box). Blocks that carry
-original OCR text but no translation are always erased; SFX blocks are never
-erased. A Clean run with nothing to erase must still write the cleaned
-artifact (cleaned = original), otherwise Render stays locked for
+``include_empty`` gates *all* untranslated blocks in a Clean run — both the
+text-carrying class (original OCR text, no translation) and the completely
+empty class (no original text and no translation, e.g. a fresh
+double-click box). Declining keeps them: the original text stays visible
+in the studio until Render/Export, where whatever is still untranslated
+is emptied so final output never shows original text. SFX blocks are
+never erased. A Clean run with nothing to erase must still write the
+cleaned artifact (cleaned = original), otherwise Render stays locked for
 untranslated-only projects.
 """
 import tempfile
@@ -44,11 +47,13 @@ class CleanIncludeEmptyTests(TestCase):
         Image.new("RGB", (64, 64), (250, 250, 250)).save(
             directory / "page-1.jpg", format="JPEG")
 
-    def _block(self, original_text="", translation="", block_type="dialog"):
+    def _block(self, original_text="", translation="", block_type="dialog",
+               x1=5, y1=5, x2=45, y2=35, order=0, key=None):
         return TextBlock.objects.create(
-            project=self.project, page=self.page, key=f"p1_{original_text or 'x'}",
+            project=self.project, page=self.page,
+            key=key or f"p1_{original_text or 'x'}",
             original_text=original_text, translation=translation,
-            block_type=block_type, x1=5, y1=5, x2=45, y2=35, order=0)
+            block_type=block_type, x1=x1, y1=y1, x2=x2, y2=y2, order=order)
 
     def _run(self, include_empty=None):
         params: dict = {}
@@ -69,10 +74,28 @@ class CleanIncludeEmptyTests(TestCase):
         return (Path(self._media.name) / "projects" / str(self.project.id)
                 / "cleaned" / "page-1.jpg")
 
-    def test_text_but_untranslated_block_is_always_erased(self):
+    def test_text_but_untranslated_block_kept_when_declined(self):
+        # "No, only translated ones" must really keep text-carrying
+        # untranslated blocks — the original text stays visible until
+        # final Render/Export empties it.
+        self._block(original_text="こんにちは")
+
+        self._run(include_empty=False)
+
+        self.assertEqual(self.captured, [])
+
+    def test_text_but_untranslated_block_erased_when_confirmed(self):
         blk = self._block(original_text="こんにちは")
 
-        self._run()  # include_empty absent → False
+        self._run(include_empty=True)
+
+        regions = [(r["x1"], r["y1"], r["x2"], r["y2"]) for r in self.captured]
+        self.assertIn((blk.x1, blk.y1, blk.x2, blk.y2), regions)
+
+    def test_translated_block_erased_even_when_declined(self):
+        blk = self._block(original_text="こんにちは", translation="سلام")
+
+        self._run(include_empty=False)
 
         regions = [(r["x1"], r["y1"], r["x2"], r["y2"]) for r in self.captured]
         self.assertIn((blk.x1, blk.y1, blk.x2, blk.y2), regions)
@@ -102,9 +125,9 @@ class CleanIncludeEmptyTests(TestCase):
         self.assertEqual(self.captured, [])
 
     def test_declined_clean_still_marks_page_cleaned(self):
-        # Untranslated-only project: the user declined the empty blocks and
-        # the run has nothing to erase — it must still write cleaned=original
-        # so the Render step unlocks.
+        # Untranslated-only project: the user declined the untranslated
+        # blocks and the run has nothing to erase — it must still write
+        # cleaned=original (block kept) so the Render step unlocks.
         self._block(original_text="こんにちは", translation="")
 
         result = self._run(include_empty=False)
@@ -217,3 +240,162 @@ class CleanViewIncludeEmptyTests(TestCase):
 
         self.assertEqual(response.status_code, 202, response.data)
         self.assertIs(submit.call_args.args[2]["include_empty"], False)
+
+
+class RenderErasesKeptOriginalsTests(TestCase):
+    """Render erases originals kept by a declined Clean before drawing.
+
+    Scenario: Clean with "No, only translated" keeps an untranslated
+    text block's original glyphs in the cleaned image. When the block
+    is later translated and Render runs (``use_batch_inpaint=True`` —
+    the engine does NOT erase), services must erase every non-SFX
+    block region first, so Persian never lands on original text and
+    still-untranslated blocks end up empty in the output.
+    """
+
+    T = (10, 10, 50, 40)    # translated
+    U = (90, 70, 130, 100)  # untranslated, text-carrying
+    S = (90, 10, 130, 40)   # sfx
+
+    def setUp(self):
+        self._media = tempfile.TemporaryDirectory()
+        self._override = override_settings(MEDIA_ROOT=self._media.name)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(self._media.cleanup)
+
+        self.project = Project.objects.create(
+            name="P", inpaint_config={"method": "color"})
+        self.page = Page.objects.create(project=self.project, page_number=1,
+                                        width=160, height=120)
+        self._dir = (Path(self._media.name) / "projects"
+                     / str(self.project.id))
+        for sub in ("pages", "cleaned"):
+            (self._dir / sub).mkdir(parents=True, exist_ok=True)
+        art = self._art()
+        art.save(self._dir / "pages" / "page-1.jpg", format="JPEG")
+        art.save(self._dir / "cleaned" / "page-1.jpg", format="JPEG")
+        self._block("p1_t", self.T, "こんにちは", "سلام", order=0)
+        self._block("p1_u", self.U, "ありがとう", "", order=1)
+        self._block("p1_s", self.S, "ドン", "", block_type="sfx", order=2)
+
+    def _art(self):
+        from PIL import ImageDraw
+
+        img = Image.new("RGB", (160, 120), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        for x1, y1, x2, y2 in (self.T, self.U, self.S):
+            draw.rectangle([x1, y1, x2, y2], fill=(0, 0, 0))
+        return img
+
+    def _block(self, key, coords, original, translation,
+               block_type="dialog", order=0):
+        x1, y1, x2, y2 = coords
+        return TextBlock.objects.create(
+            project=self.project, page=self.page, key=key,
+            original_text=original, translation=translation,
+            block_type=block_type, x1=x1, y1=y1, x2=x2, y2=y2, order=order)
+
+    def _run_render(self):
+        calls: list[tuple] = []
+
+        def fake_erase(draw, x1, y1, x2, y2, **kwargs):
+            calls.append((x1, y1, x2, y2))
+            draw.rectangle([x1, y1, x2, y2], fill=(255, 255, 255))
+            return "#FFFFFF"
+
+        job = Job.objects.create(project=self.project, kind=Job.Kind.RENDER,
+                                 params={})
+        with patch("comic_translator.renderer.erase_region",
+                   side_effect=fake_erase):
+            services.run_render_text(JobContext(job))
+        return calls
+
+    def _rendered_pixel(self, xy):
+        path = self._dir / "rendered" / "page-1.jpg"
+        with Image.open(path) as im:
+            return im.convert("RGB").getpixel(xy)
+
+    def test_render_erases_kept_originals_before_drawing(self):
+        calls = self._run_render()
+
+        self.assertIn(self.T, calls)     # translated: erased under Persian
+        self.assertIn(self.U, calls)     # kept original: erased, left empty
+        self.assertNotIn(self.S, calls)  # sfx: never erased
+        # Center of U: was black glyphs, nothing drawn (no translation).
+        self.assertGreater(sum(self._rendered_pixel((110, 85))), 600)
+        # Center of SFX: untouched original art.
+        self.assertLess(sum(self._rendered_pixel((110, 25))), 150)
+
+    def test_render_without_cleaned_file_also_erases_untranslated(self):
+        (self._dir / "cleaned" / "page-1.jpg").unlink()
+
+        calls = self._run_render()
+
+        self.assertIn(self.T, calls)
+        self.assertIn(self.U, calls)
+        self.assertNotIn(self.S, calls)
+        self.assertGreater(sum(self._rendered_pixel((110, 85))), 600)
+
+
+class ExportErasesUntranslatedTests(TestCase):
+    """Export is final output: untranslated originals are emptied too.
+
+    Pins the final-output mode of ``_inpaint_pages`` — a Clean-only fix
+    must not regress export into shipping original text.
+    """
+
+    T = (10, 10, 50, 40)
+    U = (90, 70, 130, 100)
+
+    def setUp(self):
+        self._media = tempfile.TemporaryDirectory()
+        self._override = override_settings(MEDIA_ROOT=self._media.name)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(self._media.cleanup)
+
+        self.project = Project.objects.create(
+            name="P", inpaint_config={"method": "color"})
+        self.page = Page.objects.create(project=self.project, page_number=1,
+                                        width=160, height=120)
+        directory = (Path(self._media.name) / "projects"
+                     / str(self.project.id) / "pages")
+        directory.mkdir(parents=True, exist_ok=True)
+        from PIL import ImageDraw
+
+        art = Image.new("RGB", (160, 120), (255, 255, 255))
+        draw = ImageDraw.Draw(art)
+        for x1, y1, x2, y2 in (self.T, self.U):
+            draw.rectangle([x1, y1, x2, y2], fill=(0, 0, 0))
+        art.save(directory / "page-1.jpg", format="JPEG")
+
+        TextBlock.objects.create(
+            project=self.project, page=self.page, key="p1_t",
+            original_text="こんにちは", translation="سلام",
+            block_type="dialog", x1=self.T[0], y1=self.T[1],
+            x2=self.T[2], y2=self.T[3], order=0)
+        TextBlock.objects.create(
+            project=self.project, page=self.page, key="p1_u",
+            original_text="ありがとう", translation="",
+            block_type="dialog", x1=self.U[0], y1=self.U[1],
+            x2=self.U[2], y2=self.U[3], order=1)
+
+    def test_untranslated_block_inpainted_on_export(self):
+        captured: list[dict] = []
+
+        def fake_inpaint(image, regions, **kwargs):
+            captured.extend(regions)
+            return image
+
+        job = Job.objects.create(project=self.project, kind=Job.Kind.APPLY,
+                                 params={})
+        with patch("comic_translator.inpaint.inpaint_batch",
+                   side_effect=fake_inpaint):
+            result = services.run_apply(JobContext(job))
+
+        regions = {(r["x1"], r["y1"], r["x2"], r["y2"]) for r in captured}
+        self.assertIn(self.T, regions)
+        self.assertIn(self.U, regions)
+        self.assertTrue(any(f["name"].endswith(".pdf")
+                            for f in result["files"]))

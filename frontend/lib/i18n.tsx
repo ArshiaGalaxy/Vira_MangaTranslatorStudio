@@ -401,8 +401,8 @@ export const dict = {
     fa: "بلوک‌های بدون ترجمه",
   },
   "ws.cleanConfirmBody": {
-    en: "{count} block(s) have no translation yet. Erase them too?",
-    fa: "{count} بلوک ترجمه ندارند. آن‌ها هم پاک شوند؟",
+    en: "{count} block(s) still have no translation. Clean erases only translated blocks; untranslated blocks stay for now (and are emptied at final render) unless you choose “all”.",
+    fa: "{count} بلوک هنوز ترجمه نشده‌اند. پاکسازی فقط بلوک‌های ترجمه‌شده را پاک می‌کند؛ بلوک‌های بدون ترجمه فعلاً می‌مانند (و هنگام رندر نهایی خالی می‌شوند) مگر اینکه «همه» را انتخاب کنید.",
   },
   "ws.cleanConfirmYes": {
     en: "Yes, all of them",

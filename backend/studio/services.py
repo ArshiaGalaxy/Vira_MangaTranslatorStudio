@@ -1070,10 +1070,11 @@ def run_apply(ctx: JobContext) -> dict:
         ctx.log(f"Re-rendered {len(missing)} missing page images from PDF")
 
     if pending:
-        # Inpaint all regions that will receive text (shared with clean job)
+        # Inpaint all regions that will receive text (shared with clean
+        # job). Final output: untranslated originals are emptied too.
         _inpaint_pages(
             ctx, project, config, pending, images, pages_map, translations,
-            progress=(0.05, 0.40),
+            progress=(0.05, 0.40), final_output=True,
         )
         # `_inpaint_pages` mutates `images` in place, so this is the cleaned art.
         if want_psd:
@@ -1157,7 +1158,8 @@ def run_apply(ctx: JobContext) -> dict:
                 missing_images.append(img)
             ctx.log(f"Preparing cleaned art for {len(missing_clean)} PSD page(s)")
             _inpaint_pages(ctx, project, config, missing_clean, missing_images,
-                           pages_map, translations, progress=(0.92, 0.94))
+                           pages_map, translations, progress=(0.92, 0.94),
+                           final_output=True)
             for p, img in zip(missing_clean, missing_images):
                 cleaned_images[p.page_number] = img
 
@@ -1286,8 +1288,17 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
                    pages, images: list[Image.Image],
                    pages_map: dict, translations: dict[str, str],
                    progress: tuple[float, float] = (0.05, 0.90),
-                   include_empty: bool = False) -> None:
-    """Inpaint translatable regions in-place in `images`, saving cleaned JPGs."""
+                   include_empty: bool = False,
+                   final_output: bool = False) -> None:
+    """Inpaint translatable regions in-place in `images`, saving cleaned JPGs.
+
+    Erase predicate (non-SFX only): a block is erased when it has a
+    translation, or — in final-output mode (Export) — always, or — in
+    Clean mode — only when the user confirmed ``include_empty``.
+    Declining Clean therefore truly keeps untranslated blocks (their
+    original text stays visible in the studio); final output never
+    ships original text.
+    """
     p_start, p_end = progress
     inp = config.inpaint
     use_batch = inp.method != "color"
@@ -1322,13 +1333,14 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
     )
 
     def _page_regions(p) -> list[dict]:
-        # Erase every non-SFX block that carries text (original OCR text OR a
-        # translation — the original complaint) and, only on an explicitly
-        # confirmed Clean, blocks that are completely empty.
+        # Erase every non-SFX block that has a translation. Untranslated
+        # blocks (text-carrying or completely empty) are erased only on
+        # an explicitly confirmed Clean (include_empty) or in
+        # final-output mode — a declined Clean keeps them visible.
         return [b.region for k, b in pages_map.get(p.page_number, [])
                 if not b.is_sfx
-                and (b.text.strip() or translations.get(k, "").strip()
-                     or include_empty)]
+                and (translations.get(k, "").strip()
+                     or final_output or include_empty)]
 
     todo = [(idx, p, img) for idx, (p, img) in enumerate(zip(pages, images))
             if _page_regions(p) or mask_regions.get(p.page_number)]
@@ -1411,9 +1423,8 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
                     f"({type(e).__name__}: {e}) — color fill fallback")
             draw = ImageDraw.Draw(images[idx])
             for k, b in pages_map.get(p.page_number, []):
-                if not b.is_sfx and (b.text.strip()
-                                     or translations.get(k, "").strip()
-                                     or include_empty):
+                if not b.is_sfx and (translations.get(k, "").strip()
+                                     or final_output or include_empty):
                     erase_region(draw, b.x1, b.y1, b.x2, b.y2,
                                  image=images[idx], text_boxes=b.text_boxes,
                                  inpaint_config=config.inpaint)
@@ -1568,7 +1579,8 @@ def _mask_regions_by_page(project: Project,
 def run_clean(ctx: JobContext) -> dict:
     """Inpaint original text away (no rendering).
 
-    Params: page_number?, include_empty? (erase completely-empty blocks too)
+    Params: page_number?, include_empty? (erase untranslated blocks too —
+    text-carrying and completely empty alike; default keeps them visible)
     """
     project: Project = ctx.job.project
     params = ctx.job.params or {}
@@ -1653,22 +1665,23 @@ def run_render_text(ctx: JobContext) -> dict:
         cleaned_path = (media_root / "projects" / str(project.id)
                         / "cleaned" / f"page-{p.page_number}.jpg")
         if cleaned_path.exists():
-            images.append(Image.open(cleaned_path).copy())
-            continue
-        # No cleaned version yet — erase with cheap color fill so the
-        # Persian text does not land on top of the original.
-        img = _load_page_image(project, p.page_number)
-        if img is None:
-            if not project.pdf_file:
-                raise RuntimeError(f"Page {p.page_number} image is missing and this project has no PDF to re-render from")
-            img = engine_render_page(project.pdf_file.path, p.page_number,
-                                     config.ocr.dpi)
+            img = Image.open(cleaned_path).copy()
+        else:
+            # No cleaned version yet — start from the source art.
+            img = _load_page_image(project, p.page_number)
+            if img is None:
+                if not project.pdf_file:
+                    raise RuntimeError(f"Page {p.page_number} image is missing and this project has no PDF to re-render from")
+                img = engine_render_page(project.pdf_file.path, p.page_number,
+                                         config.ocr.dpi)
+        # Final output: erase every non-SFX block region before drawing.
+        # Translated blocks make room for the Persian text; blocks still
+        # untranslated (kept by a declined Clean) are emptied so no
+        # original text ships. The engine itself does not erase here
+        # (use_batch_inpaint=True below).
         draw = ImageDraw.Draw(img)
-        # Empty boxes are erased only through an explicitly confirmed Clean —
-        # this render fallback stays at include_empty=False.
-        for k, b in pages_map.get(p.page_number, []):
-            if not b.is_sfx and (b.text.strip()
-                                 or translations.get(k, "").strip()):
+        for _k, b in pages_map.get(p.page_number, []):
+            if not b.is_sfx:
                 erase_region(draw, b.x1, b.y1, b.x2, b.y2,
                              image=img, text_boxes=b.text_boxes,
                              inpaint_config=config.inpaint)
