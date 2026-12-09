@@ -95,6 +95,11 @@ if not exist "backend\.venv\Scripts\python.exe" (
 
 set "VENV_PY=%~dp0backend\.venv\Scripts\python.exe"
 
+REM Microsoft C++ runtime for onnxruntime and compiled extensions (see backend\_vcruntime\README.md)
+if not exist "%~dp0backend\.venv\Scripts\vcomp140.dll" (
+    copy /y "%~dp0backend\_vcruntime\*.dll" "%~dp0backend\.venv\Scripts\" >nul
+)
+
 call :retry_core_requirements
 if errorlevel 1 goto fail_python_packages
 
