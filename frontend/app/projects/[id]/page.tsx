@@ -1468,15 +1468,6 @@ export default function WorkspacePage() {
             <LayoutGrid size={14} />
             {t("ws.pages")}
           </button>
-          <button
-            onClick={() => setChapterOpen(true)}
-            disabled={running}
-            className="btn btn-ghost h-9 px-3.5 text-sm"
-            title={t("pages.link")}
-          >
-            <Link2 size={14} />
-            {t("pages.link")}
-          </button>
           {/* OCR text export / translation import */}
           <button
             onClick={() => {
@@ -1806,15 +1797,6 @@ export default function WorkspacePage() {
         />
       )}
 
-      {chapterOpen && (
-        <ChapterImportModal
-          projectId={id}
-          onClose={() => setChapterOpen(false)}
-          onImport={(job) => { clearHistory(); beginJob(job); void loadProject(); }}
-          beforeImport={() => flushPendingPatches(true)}
-        />
-      )}
-
       {/* Page-list modal — replaces the removed rail. Rendered before
           AppendPagesModal / the delete confirm so those stack on top of it. */}
       {pagesOpen && (
@@ -1822,15 +1804,28 @@ export default function WorkspacePage() {
           title={t("ws.pages")}
           onClose={() => setPagesOpen(false)}
           headerExtra={
-            <button
-              onClick={() => setAppendOpen(true)}
-              disabled={running}
-              className="btn btn-ghost h-8 w-8 p-0"
-              title={t("pages.addPages")}
-              aria-label={t("pages.addPages")}
-            >
-              <Plus size={15} />
-            </button>
+            <div className="flex items-center gap-1">
+              {/* Load more pages from a chapter/link — lives here because the
+                  page list is where you notice missing pages. */}
+              <button
+                onClick={() => setChapterOpen(true)}
+                disabled={running}
+                className="btn btn-ghost h-8 w-8 p-0"
+                title={t("pages.link")}
+                aria-label={t("pages.link")}
+              >
+                <Link2 size={15} />
+              </button>
+              <button
+                onClick={() => setAppendOpen(true)}
+                disabled={running}
+                className="btn btn-ghost h-8 w-8 p-0"
+                title={t("pages.addPages")}
+                aria-label={t("pages.addPages")}
+              >
+                <Plus size={15} />
+              </button>
+            </div>
           }
         >
           <div ref={pagesGridRef} className="max-h-[65vh] overflow-y-auto pe-1">
@@ -1910,6 +1905,17 @@ export default function WorkspacePage() {
             </div>
           </div>
         </Modal>
+      )}
+
+      {/* Rendered after the pages modal so it stacks ON TOP when opened
+          from the page-list header. */}
+      {chapterOpen && (
+        <ChapterImportModal
+          projectId={id}
+          onClose={() => setChapterOpen(false)}
+          onImport={(job) => { clearHistory(); beginJob(job); void loadProject(); }}
+          beforeImport={() => flushPendingPatches(true)}
+        />
       )}
 
       {appendOpen && (

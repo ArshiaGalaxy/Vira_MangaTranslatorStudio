@@ -310,6 +310,10 @@ export function BlockTypeBadge({ type }: { type: string }) {
 
 /* ── Modal ────────────────────────────────────────────────────────────── */
 
+/** Mount order of open modals. Escape must only close the TOP one — without
+    this a stacked pair (page list → chapter import) both close on one press. */
+const modalStack: symbol[] = [];
+
 export function Modal({
   title,
   onClose,
@@ -326,11 +330,26 @@ export function Modal({
 }) {
   const { t } = useI18n();
 
+  // onClose often changes identity every render; keep it in a ref so the
+  // stack registration happens exactly once per modal mount.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const id = Symbol("modal");
+    modalStack.push(id);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && modalStack[modalStack.length - 1] === id) {
+        onCloseRef.current();
+      }
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const i = modalStack.indexOf(id);
+      if (i >= 0) modalStack.splice(i, 1);
+    };
+  }, []);
 
   return (
     <div

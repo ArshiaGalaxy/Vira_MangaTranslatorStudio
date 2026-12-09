@@ -134,7 +134,7 @@ export const BlockPanel = memo(function BlockPanel({
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("ws.searchBlocks")}
             aria-label={t("ws.searchBlocks")}
-            className="w-full rounded-xl border border-line bg-elev py-1.5 pe-7 ps-8 text-xs outline-none transition-colors placeholder:text-faint focus:border-primary"
+            className="h-8 w-full rounded-xl border border-line bg-elev pe-7 ps-8 text-xs outline-none transition-colors placeholder:text-faint focus:border-primary"
           />
           {search && (
             <button
@@ -165,7 +165,10 @@ export const BlockPanel = memo(function BlockPanel({
             disabled={translateDisabled}
             title={t("ws.translatePage")}
             aria-label={t("ws.translatePage")}
-            className="btn btn-ghost flex h-8 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[11px] font-semibold disabled:opacity-40"
+            /* Same size/radius as the search input + filter toggle beside it.
+               Deliberately NOT .btn: .btn's unlayered border-radius/gap beat
+               Tailwind's layered utilities, so the trio never matched. */
+            className="flex h-8 shrink-0 items-center gap-1 rounded-xl border border-line bg-surface2 px-2.5 text-[11px] font-semibold text-ink transition-colors hover:border-line-strong hover:bg-surface3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Languages size={12} />
             <span>{t("ws.translatePage")}</span>
@@ -290,11 +293,6 @@ export const BlockPanel = memo(function BlockPanel({
                   className="h-[34px] w-full cursor-pointer rounded-lg border border-line bg-elev p-1 outline-none focus:border-primary"
                   value={selected.color || "#000000"}
                   onChange={(e) => onPatch(selected.id, { color: e.target.value })}
-                />
-                <span
-                  className="shrink-0 rounded-md border border-line px-1.5 py-1 font-mono text-[10px] uppercase text-muted"
-                  title={selected.color || "inherit"}
-                  style={{ background: selected.color || "transparent" }}
                 />
               </span>
             </label>
