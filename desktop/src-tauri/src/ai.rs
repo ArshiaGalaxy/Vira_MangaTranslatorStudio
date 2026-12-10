@@ -256,8 +256,9 @@ fn run_install(app: &AppHandle, force: bool, deep: bool) -> Result<(), Fail> {
 // ── Legacy cleanup: paddle/torch-era files from older installs ──────────────
 
 /// Distributions from the paddle/torch era that the ONNX engine never uses.
+/// `paddlex` is deliberately NOT here: the kept `paddleocr` hard-depends on it.
 const OBSOLETE_AI: &[&str] = &[
-    "paddlepaddle", "paddlepaddle-gpu", "paddlex", "torch", "torchvision", "torchaudio",
+    "paddlepaddle", "paddlepaddle-gpu", "torch", "torchvision", "torchaudio",
 ];
 
 #[derive(Debug, Default, PartialEq)]
@@ -267,7 +268,7 @@ struct CleanupPlan {
 }
 
 fn cleanup_plan(installed: &[String], home: &Path) -> CleanupPlan {
-    let distributions = installed
+    let distributions: Vec<String> = installed
         .iter()
         .filter(|name| {
             let n = name.to_ascii_lowercase().replace('_', "-");
@@ -275,8 +276,14 @@ fn cleanup_plan(installed: &[String], home: &Path) -> CleanupPlan {
         })
         .cloned()
         .collect();
-    // Both paths are always reported; the executor skips missing ones.
-    let dirs = vec![home.join(".paddlex"), home.join(".paddle")];
+    // Only touch the user's Paddle caches when there is paddle-era evidence
+    // (they may belong to a separate Paddle install). The executor skips
+    // missing dirs.
+    let dirs = if distributions.is_empty() {
+        Vec::new()
+    } else {
+        vec![home.join(".paddlex"), home.join(".paddle")]
+    };
     CleanupPlan { distributions, dirs }
 }
 
@@ -294,6 +301,14 @@ fn installed_distributions(sp: &Path) -> Vec<String> {
             Some(dist.to_string())
         })
         .collect()
+}
+
+/// Remove the durable install markers after a wipe attempt: a partial wipe
+/// (locked files) can leave them behind, and the next `ensure_python_env`
+/// would then skip the core reinstall and start a half-empty environment.
+fn clear_env_markers(sp: &Path) {
+    let _ = std::fs::remove_file(sp.join(crate::runtime::MARKER_CORE));
+    let _ = std::fs::remove_file(sp.join(MARKER_AI));
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -463,6 +478,9 @@ fn full_reset(app: &AppHandle) -> Result<(), Fail> {
             format!("Cannot recreate the Python environment: {e}"),
         )
     })?;
+    // A partially wiped tree can keep the markers; without this the core
+    // reinstall below would be skipped.
+    clear_env_markers(&sp);
 
     // 3) Reinstall core from the bundled wheels (offline).
     emit_ai(app, "Reinstalling Vira libraries…", Some(5));
@@ -1676,16 +1694,34 @@ mod tests {
             "paddleocr".into(), "onnxruntime".into(), "numpy".into(),
         ];
         let plan = cleanup_plan(&installed, &home);
-        assert_eq!(plan.distributions, vec!["paddlepaddle", "PaddleX", "torch"]);
+        // paddlex is a hard dependency of the kept paddleocr, so it must stay.
+        assert_eq!(plan.distributions, vec!["paddlepaddle", "torch"]);
     }
 
     #[test]
-    fn cleanup_plan_includes_the_paddle_cache_dirs() {
-        let plan = cleanup_plan(&[], &PathBuf::from("C:/Users/x"));
-        assert!(plan.distributions.is_empty());
-        assert_eq!(plan.dirs.len(), 2);
-        assert!(plan.dirs[0].ends_with(".paddlex"));
-        assert!(plan.dirs[1].ends_with(".paddle"));
+    fn cleanup_plan_includes_the_paddle_cache_dirs_only_for_a_legacy_install() {
+        let home = PathBuf::from("C:/Users/x");
+        let legacy = cleanup_plan(&["paddlepaddle".into()], &home);
+        assert_eq!(legacy.dirs.len(), 2);
+        assert!(legacy.dirs[0].ends_with(".paddlex"));
+        assert!(legacy.dirs[1].ends_with(".paddle"));
+
+        // A fresh machine (no paddle-era package) must keep the user's
+        // possibly shared Paddle caches.
+        let fresh = cleanup_plan(&["onnxruntime".into()], &home);
+        assert!(fresh.dirs.is_empty());
+    }
+
+    #[test]
+    fn env_markers_are_cleared_after_a_wipe_attempt() {
+        let dir = std::env::temp_dir().join(format!("vira-markers-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(crate::runtime::MARKER_CORE), "x").unwrap();
+        std::fs::write(dir.join(MARKER_AI), "gen=x").unwrap();
+        clear_env_markers(&dir);
+        assert!(!dir.join(crate::runtime::MARKER_CORE).exists());
+        assert!(!dir.join(MARKER_AI).exists());
     }
 
     #[test]

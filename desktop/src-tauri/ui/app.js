@@ -224,12 +224,18 @@ async function init() {
     els.start.disabled = true;
     els.start.textContent = "Starting…";
     els.note.textContent = "Starting services — the studio will open here automatically.";
+    // A new operation owns a new progress baseline: the bootstrap already
+    // reached 100, so without this every later event would clamp to full.
+    lastProgress = 0;
+    lastFileSample = null;
     clearError();
     invoke("start_studio");
   });
   els.installAi.addEventListener("click", () => {
     els.installAi.disabled = true;
     els.installAi.textContent = "Installing…";
+    lastProgress = 0;
+    lastFileSample = null;
     clearError();
     // force: a failed install may still have a marker from an earlier run;
     // without force the command would no-op instead of repairing.
@@ -242,6 +248,8 @@ async function init() {
     els.aiDeep.disabled = true;
     els.installAi.disabled = true;
     aiMode = "deep";
+    lastProgress = 0;
+    lastFileSample = null;
     clearError();
     invoke("install_ai", { force: true, deep: true }).catch((e) => {
       setError("Deep repair could not start", String(e));
@@ -254,6 +262,8 @@ async function init() {
     els.aiDeep.disabled = true;
     els.installAi.disabled = true;
     aiMode = "reset";
+    lastProgress = 0;
+    lastFileSample = null;
     clearError();
     invoke("full_reset_ai").catch((e) => {
       setError("Full reset could not start", String(e));

@@ -451,6 +451,16 @@ fn run_supervisor(app: tauri::AppHandle, child: std::process::Child, generation:
             }
         },
         || {
+            // A reset may have begun while this closure was queued: never
+            // spawn Django into a wipe that is already in progress.
+            {
+                let guard = state.lock().unwrap();
+                if guard.stopping.load(Ordering::SeqCst)
+                    || guard.start_generation.load(Ordering::SeqCst) != generation
+                {
+                    return Err("superseded by a reset".into());
+                }
+            }
             let mut child = spawn_backend(&state)
                 .map_err(|(_, title, detail)| format!("{title}: {detail}"))?;
             let port = state.lock().unwrap().backend_port.load(Ordering::SeqCst) as u16;
@@ -471,13 +481,22 @@ fn run_supervisor(app: tauri::AppHandle, child: std::process::Child, generation:
     );
 
     if matches!(outcome, SuperviseOutcome::GaveUp) {
-        let n = budget.count();
-        fail(
-            &state,
-            Stage::Backend,
-            "Backend keeps stopping — see logs".into(),
-            format!("{n} restarts were attempted within 10 minutes. See the logs folder."),
-        );
+        // A reset makes the restart fail on purpose; that is not an error to
+        // show the user.
+        let superseded = {
+            let guard = state.lock().unwrap();
+            guard.stopping.load(Ordering::SeqCst)
+                || guard.start_generation.load(Ordering::SeqCst) != generation
+        };
+        if !superseded {
+            let n = budget.count();
+            fail(
+                &state,
+                Stage::Backend,
+                "Backend keeps stopping — see logs".into(),
+                format!("{n} restarts were attempted within 10 minutes. See the logs folder."),
+            );
+        }
     }
 }
 
