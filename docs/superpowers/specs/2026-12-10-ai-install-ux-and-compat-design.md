@@ -66,12 +66,20 @@ Three problems hit the same surface at once:
 
 ### 1. Marker generation (incremental updates)
 
-- `.vira-ai-ok` currently contains `ok` and carries no version. Write a small
-  generation payload instead (format is the builder's call, e.g. `gen=2`).
-- At startup, a marker without the current generation means "AI files are from
-  an older version": enable Install AI and show a one-line notice. The health
-  probe (`models_missing`) stays as the second safety net.
-- After a successful install + verify, write the current generation.
+- `.vira-ai-ok` currently contains `ok` and carries no version. It becomes a
+  small payload holding a **generation fingerprint** (format is the builder's
+  call).
+- The generation is **computed, not hand-maintained**: a short SHA-256 over the
+  shipped `requirements-ai-bundle.txt` and `requirements-ai-assets.txt`
+  contents (both are in `payload/backend` at runtime, so startup can read them
+  cheaply). Any change to the wheel bundle or to a model pin bumps it
+  automatically — a model-only change is detected too, which a bundle tag
+  alone would miss.
+- A marker without the current fingerprint (including every legacy `ok`
+  marker) means "AI files are from an older version": enable Install AI and
+  show a one-line notice. The health probe (`models_missing`) stays as the
+  second safety net.
+- After a successful install + verify, write the current fingerprint.
 - With the generation in place, a new `ai-tools` bundle is detected; pip skips
   unchanged wheels and `ai_fetch.py` skips unchanged models (per-file SHA-256),
   so an update only transfers what changed (the 198 MB zip only when the
@@ -87,9 +95,19 @@ Three problems hit the same surface at once:
   distributions, delete the cache dirs, log each removal and the freed bytes.
   The UI shows one line ("Removing old AI files… → freed X MB").
 - `paddleocr` and `onnxruntime` are kept.
-- After cleanup, run the health probe. If it still fails, fall back to the
-  existing full-wipe path (the `reset-ai-marker.bat` semantics) only on an
-  explicit retry.
+- Cleanup is **best-effort and never aborts the install**: a locked file or a
+  failed uninstall is logged and the install continues (the final verify is
+  the gate, not the probe right after cleanup).
+- The health probe is **not** run between cleanup and install (it would
+  always fail on a legacy environment, since the ONNX models arrive with this
+  very install). It runs at the end, as the final verify.
+- If the final verify fails: the existing Try again re-runs the install with
+  force. If it fails again, the error text points to closing Vira and running
+  `reset-ai-marker.bat` (the full-wipe path needs Vira closed; no in-app wipe
+  is built in this round).
+- After a successful install + verify, prune `%LOCALAPPDATA%\Vira\ai-cache\wheels`:
+  delete wheels whose `name-version` is not among the installed distributions
+  (this drops old paddle/torch wheels). pip's own global cache is left alone.
 
 ### 3. Setup-page copy (English, plain)
 
@@ -108,10 +126,11 @@ Three problems hit the same surface at once:
 
 ### 4. Progress and animation
 
-- Aggregate download progress: sum the known sizes of the file set and drive
-  the overall AI bar with bytes done / total, so it moves smoothly instead of
-  jumping between phase percentages.
-- Keep the per-file bar (name, %, MB done / MB total).
+- The overall AI bar stays **phase-based and monotonic** (the existing
+  2→70→88→92→95→100 mapping, CSS-animated). No aggregate-bytes denominator:
+  the spec lines carry no sizes, so a true total is not known up-front.
+- The exact byte information lives in the per-file bar (name, %, MB done / MB
+  total) plus a “file i of n” counter for downloads.
 - Indeterminate shimmer bar for phases without byte counts (cleanup, pip
   install, final test).
 - Step chips: spinner on the active step, check on done (the pulse already
@@ -171,3 +190,16 @@ Add to `README.md` (fa) and `README.en.md` (en):
 - Marker payload format and file name.
 - Exact pip-output parsing and the shimmer implementation.
 - Exact copy wording within the sizes above.
+
+## Calls made while answering the builder check (agent's calls, 2026-12-10)
+
+1. **Generation source:** computed fingerprint over the bundle + asset spec
+   files (not the app version, not a manual constant). Legacy `ok` markers map
+   to "older generation".
+2. **Cleanup failure handling:** best-effort; the install continues; the
+   final verify decides. No in-app full wipe this round; the retry path after
+   repeated failure is Try again, then close Vira + `reset-ai-marker.bat`.
+3. **Progress denominator:** phase-based overall bar (monotonic) + per-file
+   byte bar + file counter; shimmer for indeterminate phases.
+4. **Cache cleanup:** prune Vira's own `ai-cache\wheels` to installed
+   distributions after success; pip's global cache is untouched.
