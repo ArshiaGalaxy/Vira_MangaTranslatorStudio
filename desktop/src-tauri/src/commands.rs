@@ -30,8 +30,8 @@ pub fn start_studio(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-pub fn install_ai(app: tauri::AppHandle, force: Option<bool>) {
-    ai::install_async(app, force.unwrap_or(false));
+pub fn install_ai(app: tauri::AppHandle, force: Option<bool>, deep: Option<bool>) {
+    ai::install_async(app, force.unwrap_or(false), deep.unwrap_or(false));
 }
 
 #[tauri::command]

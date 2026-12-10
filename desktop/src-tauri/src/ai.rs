@@ -45,7 +45,7 @@ pub fn ai_marker_exists(site_packages: &PathBuf) -> bool {
 }
 
 /// Run the AI installation in a worker thread that streams progress events.
-pub fn install_async(app: AppHandle, force: bool) {
+pub fn install_async(app: AppHandle, force: bool, deep: bool) {
     std::thread::spawn(move || {
         if crate::setup::AI_RUNNING
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -54,7 +54,7 @@ pub fn install_async(app: AppHandle, force: bool) {
             emit_ev(&app, Event::new(Stage::AiInstall, "AI installation already in progress"));
             return;
         }
-        if let Err((title, detail)) = run_install(&app, force) {
+        if let Err((title, detail)) = run_install(&app, force, deep) {
             fail(&app, title, detail);
         }
         crate::setup::AI_RUNNING.store(false, Ordering::SeqCst);
@@ -66,7 +66,7 @@ fn skip_install(installed: bool, force: bool) -> bool {
     installed && !force
 }
 
-fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
+fn run_install(app: &AppHandle, force: bool, deep: bool) -> Result<(), Fail> {
     let state = app.state::<Mutex<SharedState>>();
     {
         let guard = state.lock().unwrap();
@@ -109,7 +109,7 @@ fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
     let Some(sp) = site_packages else {
         return Err(("Installation setup problem".into(), "Python environment not prepared.".into()));
     };
-    if force {
+    if force || deep {
         // A repair must re-run the pipeline: with the old marker in place
         // the AI state would read "installed" even if this attempt fails.
         let _ = std::fs::remove_file(sp.join(MARKER_AI));
@@ -195,7 +195,7 @@ fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
 
     phase0_fetch(app, &state, &py, &fetcher, &req, &wheels, &payload, &env)?;
     phase1_pip_download(app, &state, &py, &req, &wheels, &payload, &env)?;
-    phase2_offline_install(app, &state, &py, &req, &wheels, &sp, &payload, &env)?;
+    phase2_offline_install(app, &state, &py, &req, &wheels, &sp, &payload, &env, deep)?;
     phase3_prepare_and_verify(app, &state, &py, &payload, &env)?;
 
     // Success: marker + snapshot state + a progress(100) event so the
@@ -865,6 +865,7 @@ fn phase2_offline_install(
     site_packages: &PathBuf,
     payload: &PathBuf,
     env: &[(String, String)],
+    force_reinstall: bool,
 ) -> Result<(), Fail> {
     // Step 3: everything is on disk, so no more network — worth saying
     // out loud, since this is the stretch users are most likely to doubt.
@@ -878,26 +879,32 @@ fn phase2_offline_install(
     });
     emit_ai(app, "Installing packages…", Some(92));
 
+    let mut pip_args: Vec<String> = vec![
+        "-m".into(),
+        "pip".into(),
+        "install".into(),
+        "--no-index".into(),
+        "--find-links".into(),
+        wheels.to_string_lossy().into_owned(),
+        "--target".into(),
+        site_packages.to_string_lossy().into_owned(),
+        "--no-warn-script-location".into(),
+        // --target refuses to replace existing directories without it,
+        // so a half-installed package (e.g. an interrupted paddle from
+        // v1.0.1) would otherwise survive every repair attempt — pip
+        // prints "Specify --upgrade to force replacement" and moves on.
+        "--upgrade".into(),
+        "-r".into(),
+        req.to_string_lossy().into_owned(),
+    ];
+    if force_reinstall {
+        // Deep repair: replace every file even where pip believes the
+        // installed version already matches.
+        pip_args.push("--force-reinstall".into());
+    }
     let spec = proc::SpawnSpec {
         program: py.clone(),
-        args: vec![
-            "-m".into(),
-            "pip".into(),
-            "install".into(),
-            "--no-index".into(),
-            "--find-links".into(),
-            wheels.to_string_lossy().into_owned(),
-            "--target".into(),
-            site_packages.to_string_lossy().into_owned(),
-            "--no-warn-script-location".into(),
-            // --target refuses to replace existing directories without it,
-            // so a half-installed package (e.g. an interrupted paddle from
-            // v1.0.1) would otherwise survive every repair attempt — pip
-            // prints "Specify --upgrade to force replacement" and moves on.
-            "--upgrade".into(),
-            "-r".into(),
-            req.to_string_lossy().into_owned(),
-        ],
+        args: pip_args,
         cwd: payload.clone(),
         env: env.to_vec(),
         label: "pip-ai".into(),

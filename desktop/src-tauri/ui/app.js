@@ -25,6 +25,8 @@ const els = {
   aiFilePct: $("ai-file-pct"),
   aiFileBar: $("ai-file-bar"),
   aiComment: $("ai-comment"),
+  aiActions: $("ai-actions"),
+  aiDeep: $("ai-deep"),
   // New-version banner.
   banner: $("update-banner"),
   updTitle: $("upd-title"),
@@ -212,6 +214,15 @@ async function init() {
       setError("Install AI could not start", String(e));
     });
   });
+  els.aiDeep.addEventListener("click", () => {
+    els.aiDeep.disabled = true;
+    els.installAi.disabled = true;
+    clearError();
+    invoke("install_ai", { force: true, deep: true }).catch((e) => {
+      setError("Deep repair could not start", String(e));
+      els.aiDeep.disabled = false;
+    });
+  });
 
   // Update banner actions.
   els.updPrimary.addEventListener("click", async () => {
@@ -350,11 +361,14 @@ function handleMessage(payload) {
         setAiState("not_installed");
         els.installAi.disabled = false;
         els.installAi.textContent = "Retry install";
+        els.aiActions.classList.remove("hidden");
+        els.aiDeep.disabled = false;
         setAiMode(true);
       } else if (progress >= 100) {
         els.title.textContent = "AI libraries installed";
         clearError();
         setAiState("installed");
+        els.aiActions.classList.add("hidden");
         // Hand the screen back to the normal checklist, fully ticked.
         setAiMode(false);
         markSetupDone();

@@ -421,6 +421,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.ai-actions { display: flex; gap: 8px; margin-top: 10px; }
+
 /* ── AI size breakdown (answers "what am I downloading?") ──────────────── */
 .ai-breakdown { margin-top: 8px; font-size: 12px; color: var(--muted); }
 .ai-breakdown summary { cursor: pointer; color: var(--accent2); }
