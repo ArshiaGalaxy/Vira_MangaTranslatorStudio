@@ -20,6 +20,7 @@ use crate::paths::{append_log_line, vira_home_dir};
 use crate::proc;
 use crate::runtime::MARKER_AI;
 use crate::state::{AiProgress, AiState, Event, SharedState, Stage};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -202,6 +203,31 @@ fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
     append_log_line("AI extras installed successfully");
     std::fs::write(sp.join(MARKER_AI), crate::runtime::ai_generation(&payload))
         .map_err(|e| ("Installation setup problem".into(), format!("Cannot write marker: {e}")))?;
+    // Drop wheels the current environment no longer uses (paddle/torch era).
+    let installed_nv = installed_name_versions(&sp);
+    let cached: Vec<PathBuf> = std::fs::read_dir(&wheels)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "whl"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let doomed = prune_plan(&cached, &installed_nv);
+    let mut pruned_bytes = 0u64;
+    for wheel in &doomed {
+        let size = std::fs::metadata(wheel).map(|m| m.len()).unwrap_or(0);
+        if std::fs::remove_file(wheel).is_ok() {
+            pruned_bytes += size;
+        }
+    }
+    if !doomed.is_empty() {
+        append_log_line(&format!(
+            "AI cache: pruned {} obsolete wheels ({:.0} MB)",
+            doomed.len(),
+            pruned_bytes as f64 / 1_048_576.0
+        ));
+    }
     let guard = state.lock().unwrap();
     *guard.ai_state.lock().unwrap() = AiState::Installed;
     // `guard` already owns the state lock, so update the panel payload in
@@ -337,6 +363,42 @@ fn cleanup_legacy(
         });
     }
     freed
+}
+
+/// `name-version` of a wheel filename
+/// (`paddlepaddle-3.2.0-cp310-….whl` → `paddlepaddle-3.2.0`).
+fn wheel_name_version(wheel: &Path) -> Option<String> {
+    let name = wheel.file_name()?.to_str()?.strip_suffix(".whl")?;
+    let mut parts = name.split('-');
+    Some(format!("{}-{}", parts.next()?, parts.next()?))
+}
+
+/// Cached wheels that the current environment no longer uses.
+fn prune_plan(wheels: &[PathBuf], installed: &HashSet<String>) -> Vec<PathBuf> {
+    wheels
+        .iter()
+        .filter(|w| {
+            wheel_name_version(w)
+                .map(|nv| !installed.contains(&nv))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect()
+}
+
+/// `name-version` entries from the `*.dist-info` dirs (same spelling pip uses
+/// inside wheel filenames).
+fn installed_name_versions(sp: &Path) -> HashSet<String> {
+    let Ok(entries) = std::fs::read_dir(sp) else {
+        return HashSet::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.strip_suffix(".dist-info").map(str::to_string)
+        })
+        .collect()
 }
 
 // ── Phase 0: resumable, verified pre-fetch of the pinned wheels ──────────────
@@ -1521,5 +1583,31 @@ mod tests {
         assert_eq!(plan.dirs.len(), 2);
         assert!(plan.dirs[0].ends_with(".paddlex"));
         assert!(plan.dirs[1].ends_with(".paddle"));
+    }
+
+    #[test]
+    fn prune_plan_keeps_wheels_that_are_installed() {
+        let wheels = vec![
+            PathBuf::from("c:/w/onnxruntime-1.23.2-cp310-cp310-win_amd64.whl"),
+            PathBuf::from("c:/w/paddlepaddle-3.2.0-cp310-cp310-win_amd64.whl"),
+            PathBuf::from("c:/w/numpy-2.1.0-cp310-cp310-win_amd64.whl"),
+        ];
+        let installed: HashSet<String> =
+            ["onnxruntime-1.23.2".into(), "numpy-2.1.0".into()].into();
+        let doomed = prune_plan(&wheels, &installed);
+        assert_eq!(
+            doomed,
+            vec![PathBuf::from("c:/w/paddlepaddle-3.2.0-cp310-cp310-win_amd64.whl")]
+        );
+    }
+
+    #[test]
+    fn wheel_name_version_parses_the_filename() {
+        assert_eq!(
+            wheel_name_version(Path::new("paddlepaddle-3.2.0-cp310-cp310-win_amd64.whl"))
+                .as_deref(),
+            Some("paddlepaddle-3.2.0")
+        );
+        assert_eq!(wheel_name_version(Path::new("not-a-wheel.zip")), None);
     }
 }
