@@ -137,8 +137,11 @@ Three problems hit the same surface at once:
 ### 4. Progress and animation
 
 - The overall AI bar stays **phase-based and monotonic** (the existing
-  2→70→88→92→95→100 mapping, CSS-animated). No aggregate-bytes denominator:
-  the spec lines carry no sizes, so a true total is not known up-front.
+  2→70→88→92→95→100 mapping, CSS-animated).
+- The download phase does have a true denominator: `ai_fetch` probes sizes and
+  emits `TOTAL` up front (already wired into `AiProgress.total`), so the
+  “X of Y MB” aggregate stays accurate. Phases without byte counts
+  (pip install, verify) use a shimmer instead of a fake percentage.
 - The exact byte information lives in the per-file bar (name, %, MB done / MB
   total), a “file i of n” counter, and the running total downloaded so far.
 - Per-file speed and ETA are computed in the UI from successive progress
@@ -216,6 +219,7 @@ Add to `README.md` (fa) and `README.en.md` (en):
    Deep repair → Full reset with an automatic service restart on the owner's
    request, 2026-12-10); the external `.bat` is only for a dead launcher.
 3. **Progress denominator:** phase-based overall bar (monotonic) + per-file
-   byte bar + file counter; shimmer for indeterminate phases.
+   byte bar + file counter; the `TOTAL` byte aggregate covers the download
+   phase, shimmer covers indeterminate phases.
 4. **Cache cleanup:** prune Vira's own `ai-cache\wheels` to installed
    distributions after success; pip's global cache is untouched.
