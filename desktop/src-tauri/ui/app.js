@@ -100,6 +100,12 @@ function setAiMode(on) {
   els.aiPanel.classList.toggle("hidden", !on);
 }
 
+/** Clear the transient AI indicators so a retry starts from a clean panel. */
+function clearAiIndicators() {
+  els.progress.classList.remove("busy");
+  for (const li of els.aiSteps.querySelectorAll("li")) li.classList.remove("error");
+}
+
 /** Render the AiProgress payload: phase chips, counts, file bar, comment. */
 function renderAi(a) {
   if (!a) return;
@@ -234,8 +240,10 @@ async function init() {
   els.installAi.addEventListener("click", () => {
     els.installAi.disabled = true;
     els.installAi.textContent = "Installing…";
+    aiMode = "install";
     lastProgress = 0;
     lastFileSample = null;
+    clearAiIndicators();
     clearError();
     // force: a failed install may still have a marker from an earlier run;
     // without force the command would no-op instead of repairing.
@@ -250,6 +258,7 @@ async function init() {
     aiMode = "deep";
     lastProgress = 0;
     lastFileSample = null;
+    clearAiIndicators();
     clearError();
     invoke("install_ai", { force: true, deep: true }).catch((e) => {
       setError("Deep repair could not start", String(e));
@@ -264,6 +273,7 @@ async function init() {
     aiMode = "reset";
     lastProgress = 0;
     lastFileSample = null;
+    clearAiIndicators();
     clearError();
     invoke("full_reset_ai").catch((e) => {
       setError("Full reset could not start", String(e));
@@ -411,8 +421,9 @@ function handleMessage(payload) {
         els.installAi.textContent = "Retry install";
         els.aiActions.classList.remove("hidden");
         els.aiDeep.disabled = false;
-        // Full reset is the last rung: only after a Deep repair failed.
-        els.aiReset.classList.toggle("hidden", aiMode !== "deep");
+        els.progress.classList.remove("busy");
+        // Full reset is the last rung: after a Deep repair or a failed reset.
+        els.aiReset.classList.toggle("hidden", aiMode !== "deep" && aiMode !== "reset");
         const active = els.aiSteps.querySelector("li.active");
         if (active) active.classList.add("error");
         setAiMode(true);

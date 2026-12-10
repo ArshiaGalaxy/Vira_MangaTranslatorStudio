@@ -39,11 +39,6 @@ const PIP_TIMEOUT: &str = "60";
 /// (user-facing headline, explanatory detail) for the launcher error box.
 type Fail = (String, String);
 
-/// Marker detection for "AI extras installed".
-pub fn ai_marker_exists(site_packages: &PathBuf) -> bool {
-    site_packages.join(MARKER_AI).is_file()
-}
-
 /// Run the AI installation in a worker thread that streams progress events.
 pub fn install_async(app: AppHandle, force: bool, deep: bool) {
     std::thread::spawn(move || {
@@ -1196,7 +1191,7 @@ fn classify_warmup(code: &str, detail: &str) -> Fail {
     match code {
         "avx_missing" | "avx_failed" => (
             "This CPU cannot run the OCR engine".into(),
-            "PaddlePaddle requires a CPU with AVX support. Automatic text extraction cannot run on this computer.".into(),
+            "The OCR engine could not start on this processor. Automatic text extraction cannot run on this computer, but manual editing and translation still work.".into(),
         ),
         "paddle_import_failed" => (
             "The OCR engine could not start on this computer".into(),
