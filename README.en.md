@@ -75,7 +75,7 @@ A full-stack, local-first studio for Persian manga/manhwa translation:
 
 If you just want to install and use the app on Windows, you need **none** of the prerequisites below:
 
-1. 📥 Download **`Vira_1.0.3_x64-setup.exe`** from [Releases](https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases) and run it.
+1. 📥 Download **`Vira_1.0.4_x64-setup.exe`** from [Releases](https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases) and run it.
 2. ✔ Simple, fast install (~1 minute) — Python, Node and every library are **bundled inside the installer**; dependencies are installed **offline** (no internet needed).
 3. 🔛 After installing, open **Vira** from the Start menu → press **Start** → the studio opens inside the app window itself.
 
