@@ -148,10 +148,16 @@ pub fn run_bootstrap(app: tauri::AppHandle) {
             // ── Ready ──────────────────────────────────────────────────────
             {
                 let guard = state.lock().unwrap();
-                *guard.ai_state.lock().unwrap() = AiState::NotInstalled;
-                if runtime::ai_installed(&roots.site_packages, &roots.payload) {
-                    *guard.ai_state.lock().unwrap() = AiState::Installed;
-                }
+                let ai = if runtime::ai_installed(&roots.site_packages, &roots.payload) {
+                    AiState::Installed
+                } else if roots.site_packages.join(runtime::MARKER_AI).is_file() {
+                    // Older install: the marker exists but its generation (or
+                    // the model set) is stale. Offer an update, not a reinstall.
+                    AiState::UpdateAvailable
+                } else {
+                    AiState::NotInstalled
+                };
+                *guard.ai_state.lock().unwrap() = ai;
                 guard.emit(&Event::new(Stage::Ready, "Ready — Press Start").progress(100));
             }
             Ok(())

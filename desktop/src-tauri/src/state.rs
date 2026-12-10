@@ -31,6 +31,9 @@ pub enum Stage {
 pub enum AiState {
     Unknown,
     NotInstalled,
+    /// An AI install from an older version exists but does not match the
+    /// current artifact generation — offer an update instead of a reinstall.
+    UpdateAvailable,
     Installing,
     Installed,
 }

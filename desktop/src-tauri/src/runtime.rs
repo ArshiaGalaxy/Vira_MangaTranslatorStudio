@@ -13,6 +13,38 @@ use std::sync::{Arc, Mutex};
 pub const MARKER_CORE: &str = ".vira-core-ok";
 pub const MARKER_AI: &str = ".vira-ai-ok";
 
+/// Fingerprint of the AI artifact set this launcher expects.
+///
+/// Hashes only the meaningful spec lines (comments and blanks stripped, line
+/// endings normalized) of the wheel-bundle and model-asset specs, so any
+/// wheel or model change bumps it automatically and a comment edit does not.
+pub fn ai_generation(payload: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let backend = payload.join("backend");
+    let mut material = String::new();
+    for name in ["requirements-ai-bundle.txt", "requirements-ai-assets.txt"] {
+        let text = std::fs::read_to_string(backend.join(name)).unwrap_or_default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            material.push_str(line);
+            material.push('\n');
+        }
+    }
+    let digest = Sha256::digest(material.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("gen={}", &hex[..16])
+}
+
+/// The generation stored in the marker, or `None` for a missing/legacy marker.
+pub fn marker_generation(sp: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(sp.join(MARKER_AI)).ok()?;
+    let text = text.trim();
+    text.starts_with("gen=").then(|| text.to_string())
+}
+
 pub fn python_exe(roots: &Roots) -> Option<std::path::PathBuf> {
     let exe = roots
         .payload
@@ -237,7 +269,13 @@ pub fn ai_installed(sp: &Path, payload: &Path) -> bool {
 }
 
 fn ai_installed_in(sp: &Path, payload: &Path, models_dir: &Path) -> bool {
-    if !(sp.is_dir() && sp.join(MARKER_AI).is_file()) {
+    if !sp.is_dir() {
+        return false;
+    }
+    // A marker from an older bundle/model set must not read as installed:
+    // otherwise the only repair button stays disabled. Legacy markers ("ok")
+    // have no generation and fail here too.
+    if marker_generation(sp).as_deref() != Some(ai_generation(payload).as_str()) {
         return false;
     }
     let backend = payload.join("backend");
@@ -377,6 +415,15 @@ mod tests {
             .unwrap();
     }
 
+    fn write_bundle(payload: &Path, body: &str) {
+        fs::create_dir_all(payload.join("backend")).unwrap();
+        fs::write(
+            payload.join("backend").join("requirements-ai-bundle.txt"),
+            body,
+        )
+        .unwrap();
+    }
+
     /// Simulate pip having installed `pin` (e.g. "onnxruntime-1.23.2") into
     /// site-packages by creating its dist-info directory.
     fn add_dist(sp: &Path, pin: &str) {
@@ -389,11 +436,14 @@ mod tests {
         let root = tmp(tag);
         let sp = root.join("sp");
         fs::create_dir_all(&sp).unwrap();
-        fs::write(sp.join(MARKER_AI), "ok").unwrap();
         add_dist(&sp, "onnxruntime-1.23.2");
         let payload = root.join("payload");
         write_spec(&payload, LAMA_SPEC);
         write_reqs(&payload, "onnxruntime==1.23.2\n");
+        write_bundle(&payload, "u|w.zip|aa\n");
+        // The marker must carry this payload's generation, or every fixture
+        // would read as "needs update".
+        fs::write(sp.join(MARKER_AI), ai_generation(&payload)).unwrap();
         let models = root.join("models");
         fs::create_dir_all(&models).unwrap();
         fs::write(models.join("lama.onnx"), b"onnx-bytes").unwrap();
@@ -402,6 +452,65 @@ mod tests {
 
     const LAMA_SPEC: &str = "https://example.com/lama.onnx|lama.onnx|\
         351e481e287f345b7fbfd026068cfb9ec0c7f24b440e6501458ebe54a833d1a1\n";
+
+    #[test]
+    fn generation_is_stable_across_line_endings_and_comments() {
+        let root = tmp("gen-stable");
+        let a = {
+            let payload = root.join("a");
+            write_spec(&payload, "# a comment\n\nhttps://x/m.onnx|m.onnx|bb\n");
+            write_bundle(&payload, "u|w.zip|aa\n");
+            ai_generation(&payload)
+        };
+        let b = {
+            let payload = root.join("b");
+            write_spec(&payload, "# a comment\r\n\r\nhttps://x/m.onnx|m.onnx|bb\r\n");
+            write_bundle(&payload, "u|w.zip|aa\r\n");
+            ai_generation(&payload)
+        };
+        assert_eq!(a, b, "comments and CRLF must not change the generation");
+    }
+
+    #[test]
+    fn generation_changes_when_a_pin_changes() {
+        let root = tmp("gen-change");
+        let payload = root.join("a");
+        write_spec(&payload, "u|m.onnx|bb\n");
+        write_bundle(&payload, "u|w.zip|aa\n");
+        let base = ai_generation(&payload);
+        write_bundle(&payload, "u|w2.zip|aa\n");
+        let changed_bundle = ai_generation(&payload);
+        write_bundle(&payload, "u|w.zip|aa\n");
+        write_spec(&payload, "u|m.onnx|cc\n");
+        let changed_model = ai_generation(&payload);
+        assert_ne!(base, changed_bundle);
+        assert_ne!(base, changed_model, "a model-only change must bump the generation");
+    }
+
+    #[test]
+    fn a_legacy_marker_has_no_generation() {
+        let root = tmp("gen-legacy");
+        let sp = root.join("sp");
+        fs::create_dir_all(&sp).unwrap();
+        fs::write(sp.join(MARKER_AI), "ok").unwrap();
+        assert_eq!(marker_generation(&sp), None);
+        fs::write(sp.join(MARKER_AI), "gen=0123456789abcdef").unwrap();
+        assert_eq!(marker_generation(&sp).as_deref(), Some("gen=0123456789abcdef"));
+    }
+
+    #[test]
+    fn a_legacy_marker_is_not_installed() {
+        let (_root, sp, payload, models) = base("legacy-marker");
+        fs::write(sp.join(MARKER_AI), "ok").unwrap();
+        assert!(!ai_installed_in(&sp, &payload, &models));
+    }
+
+    #[test]
+    fn a_stale_generation_is_not_installed() {
+        let (_root, sp, payload, models) = base("stale-gen");
+        fs::write(sp.join(MARKER_AI), "gen=0000000000000000").unwrap();
+        assert!(!ai_installed_in(&sp, &payload, &models));
+    }
 
     #[test]
     fn installed_requires_marker_and_model() {
@@ -439,6 +548,7 @@ mod tests {
     fn empty_assets_spec_means_no_models_required() {
         let (_root, sp, payload, models) = base("empty-spec");
         write_spec(&payload, "# no models required\n");
+        fs::write(sp.join(MARKER_AI), ai_generation(&payload)).unwrap();
         assert!(ai_installed_in(&sp, &payload, &models));
     }
 
@@ -453,6 +563,7 @@ mod tests {
         fs::write(models.join("model-a.onnx"), b"onnx-bytes").unwrap();
         assert!(!ai_installed_in(&sp, &payload, &models));
         fs::write(models.join("model-b.onnx"), b"onnx-bytes").unwrap();
+        fs::write(sp.join(MARKER_AI), ai_generation(&payload)).unwrap();
         assert!(ai_installed_in(&sp, &payload, &models));
         let _ = root;
     }

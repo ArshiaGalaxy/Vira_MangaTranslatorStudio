@@ -191,7 +191,7 @@ fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
     // Success: marker + snapshot state + a progress(100) event so the
     // launcher switches the button to "AI ready" (see ui/app.js).
     append_log_line("AI extras installed successfully");
-    std::fs::write(sp.join(MARKER_AI), "ok")
+    std::fs::write(sp.join(MARKER_AI), crate::runtime::ai_generation(&payload))
         .map_err(|e| ("Installation setup problem".into(), format!("Cannot write marker: {e}")))?;
     let guard = state.lock().unwrap();
     *guard.ai_state.lock().unwrap() = AiState::Installed;
