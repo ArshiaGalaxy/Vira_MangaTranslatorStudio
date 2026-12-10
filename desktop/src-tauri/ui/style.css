@@ -373,6 +373,25 @@ body {
 }
 .ai-steps li.active .ai-num { animation: ai-pulse 1.6s ease-out infinite; }
 
+@keyframes ai-spin { to { transform: rotate(360deg); } }
+.ai-steps li.active .ai-num { position: relative; }
+.ai-steps li.active .ai-num::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: var(--amber);
+  animation: ai-spin 0.9s linear infinite;
+}
+
+@keyframes ai-shimmer { 0% { background-position: 0 0; } 100% { background-position: 40px 0; } }
+.progress.busy {
+  background-image: repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.18) 0 10px, transparent 10px 20px);
+  background-size: 40px 100%;
+  animation: ai-shimmer 1.2s linear infinite;
+}
+
 .ai-steps li.done {
   color: var(--green);
   border-color: rgba(67, 199, 139, 0.35);

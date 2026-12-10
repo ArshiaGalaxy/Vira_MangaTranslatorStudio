@@ -43,9 +43,14 @@ const els = {
 let update = null;
 /** Which AI repair is running: "install" | "deep" | "reset". */
 let aiMode = "install";
+/** The overall bar never moves backwards between events. */
+let lastProgress = 0;
+/** Last per-file byte sample, for the speed/ETA readout. */
+let lastFileSample = null;
 
 function setProgress(p) {
-  const v = Math.max(0, Math.min(100, Number(p) || 0));
+  const v = Math.max(lastProgress, Math.max(0, Math.min(100, Number(p) || 0)));
+  lastProgress = v;
   els.progress.style.width = v + "%";
   document.getElementById("progress-shell").setAttribute("aria-valuenow", String(v));
 }
@@ -119,10 +124,24 @@ function renderAi(a) {
 
   const showFile = !!a.file && a.file_total > 0;
   els.aiFile.classList.toggle("hidden", !showFile);
+  // Striped movement on the overall bar while a phase has no byte counts
+  // (pip install, final test): the user sees it is still running.
+  els.progress.classList.toggle("busy", step >= 2 && !showFile);
   if (showFile) {
     const pct = Math.max(0, Math.min(100, Number(a.file_pct) || 0));
+    const now = performance.now();
+    let extra = "";
+    if (lastFileSample && lastFileSample.file === a.file && now - lastFileSample.t >= 400) {
+      const dt = (now - lastFileSample.t) / 1000;
+      const speed = Math.max(0, (a.file_done - lastFileSample.bytes) / dt);
+      if (speed > 0) {
+        const eta = Math.max(0, (a.file_total - a.file_done) / speed);
+        extra = `  ·  ${mb(speed)}/s  ·  ${Math.ceil(eta)}s left`;
+      }
+    }
+    lastFileSample = { file: a.file, bytes: a.file_done, t: now };
     els.aiFileName.textContent = a.file;
-    els.aiFilePct.textContent = `${pct}%  ·  ${mb(a.file_done)} / ${mb(a.file_total)}`;
+    els.aiFilePct.textContent = `${pct}%  ·  ${mb(a.file_done)} / ${mb(a.file_total)}${extra}`;
     els.aiFileBar.style.width = pct + "%";
   }
 
@@ -196,6 +215,8 @@ async function init() {
     });
     const ocrRow = stageRows().ocrhealth;
     if (ocrRow) ocrRow.lastChild.textContent = "OCR engine: checking…";
+    lastProgress = 0;
+    lastFileSample = null;
     setProgress(0);
     invoke("retry_setup");
   });
@@ -385,6 +406,7 @@ function handleMessage(payload) {
         setAiMode(true);
       } else if (progress >= 100) {
         els.title.textContent = "AI libraries installed";
+        els.progress.classList.remove("busy");
         clearError();
         setAiState("installed");
         els.aiActions.classList.add("hidden");
