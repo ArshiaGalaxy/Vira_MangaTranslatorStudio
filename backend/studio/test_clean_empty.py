@@ -114,6 +114,17 @@ class CleanIncludeEmptyTests(TestCase):
                             for kw in self.captured_kwargs),
                         self.captured_kwargs)
 
+    def test_clean_bumps_the_project_timestamp_for_cache_busting(self):
+        # The frontend cache-busts page images with project.updated_at; a clean
+        # that does not bump it keeps showing the previous image until reload.
+        self._block(original_text="こんにちは", translation="سلام")
+        before = self.project.updated_at
+
+        self._run(include_empty=False)
+
+        self.project.refresh_from_db()
+        self.assertGreater(self.project.updated_at, before)
+
     def test_completely_empty_block_skipped_by_default(self):
         self._block(original_text="", translation="")
 
@@ -348,6 +359,14 @@ class RenderErasesKeptOriginalsTests(TestCase):
         self.assertIn(self.U, calls)
         self.assertNotIn(self.S, calls)
         self.assertGreater(sum(self._rendered_pixel((110, 85))), 600)
+
+    def test_render_bumps_the_project_timestamp_for_cache_busting(self):
+        before = self.project.updated_at
+
+        self._run_render()
+
+        self.project.refresh_from_db()
+        self.assertGreater(self.project.updated_at, before)
 
 
 class ExportErasesUntranslatedTests(TestCase):

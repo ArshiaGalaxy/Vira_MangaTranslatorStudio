@@ -1626,8 +1626,10 @@ def run_clean(ctx: JobContext) -> dict:
     ]
     # Settle the APPLYING status set at start — jobs that end without a
     # terminal status would leave the project stuck in "busy" forever.
+    # updated_at is bumped deliberately: the frontend cache-busts page images
+    # with it, so a re-clean must change the URL or the old image is shown.
     project.status = Project.Status.READY
-    project.save(update_fields=["status"])
+    project.save(update_fields=["status", "updated_at"])
     ctx.log(f"Clean done: {cleaned}")
     return {"cleaned": cleaned}
 
@@ -1707,8 +1709,9 @@ def run_render_text(ctx: JobContext) -> dict:
     ctx.log(f"Render done: pages {rendered}, "
             f"{stats.get('rendered_regions', 0)} regions")
     # Settle the APPLYING status set at start (mirrors run_clean).
+    # updated_at is part of the frontend's image cache-bust key.
     project.status = Project.Status.READY
-    project.save(update_fields=["status"])
+    project.save(update_fields=["status", "updated_at"])
     return {"rendered": rendered, "regions": stats.get("rendered_regions", 0)}
 
 
