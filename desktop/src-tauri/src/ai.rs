@@ -1272,6 +1272,13 @@ fn phase3_prepare_and_verify(
     });
     emit_ai(app, "Preparing PP-OCRv6 models…", Some(96));
 
+    // The final gate: warmup actually loads the models and runs a sample
+    // image, so "verified" means the engine works, not just that files exist.
+    ai_update(app, |a| {
+        a.comment = Some("Testing the OCR engine with a sample image…".into());
+    });
+    emit_ai(app, "Testing the OCR engine…", Some(97));
+
     let script = payload.join("backend").join("ai_warmup.py");
     if !script.is_file() {
         return Err((

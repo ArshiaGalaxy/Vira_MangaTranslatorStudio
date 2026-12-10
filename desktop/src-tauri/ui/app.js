@@ -403,10 +403,16 @@ function handleMessage(payload) {
         els.aiDeep.disabled = false;
         // Full reset is the last rung: only after a Deep repair failed.
         els.aiReset.classList.toggle("hidden", aiMode !== "deep");
+        const active = els.aiSteps.querySelector("li.active");
+        if (active) active.classList.add("error");
         setAiMode(true);
       } else if (progress >= 100) {
         els.title.textContent = "AI libraries installed";
         els.progress.classList.remove("busy");
+        for (const li of els.aiSteps.querySelectorAll("li")) {
+          li.classList.remove("active", "error");
+          li.classList.add("done");
+        }
         clearError();
         setAiState("installed");
         els.aiActions.classList.add("hidden");

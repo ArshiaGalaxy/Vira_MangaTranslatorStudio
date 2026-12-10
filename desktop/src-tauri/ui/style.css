@@ -399,6 +399,9 @@ body {
 }
 .ai-steps li.done .ai-num { background: var(--green); color: #06281a; }
 
+.ai-steps li.error { color: #ff8f8f; border-color: rgba(255, 120, 120, 0.35); }
+.ai-steps li.error .ai-num { background: #ff6b6b; color: #2a0909; animation: none; }
+
 .ai-stats {
   margin: 0;
   color: var(--text);
