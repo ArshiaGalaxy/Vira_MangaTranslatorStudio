@@ -6,6 +6,7 @@ can still serve non-engine endpoints when AI dependencies are missing.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
@@ -1386,12 +1387,12 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
             # erosion/pad behavior is unaffected (the flip in the engine
             # decides tight vs padded either way).
             current = img
-            # Marks carry their own BRUSH_EXTRA_PAD_PX and must erase exactly
-            # what was painted — the engine's config padding (30px) is for OCR
-            # blocks; on marks it erased far past the painted line.
+            # Every pass erases exactly what the mask overlay shows: the
+            # block text_boxes/bbox and the stored brush polygon, with no
+            # extra padding. The engine's config padding used to erase up to
+            # 30px past the visible mask.
             for group, label, pad in (
-                (block_regions, "blocks",
-                 (config.inpaint.padding_x, config.inpaint.padding_y)),
+                (block_regions, "blocks", (0, 0)),
                 (mark_regions, "brush marks", (0, 0)),
             ):
                 if not group:
@@ -1421,17 +1422,20 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
         except Exception as e:
             ctx.log(f"Page {p.page_number}: inpaint FAILED "
                     f"({type(e).__name__}: {e}) — color fill fallback")
+            # The fallback must erase the same tight area as the mask view.
+            tight = dataclasses.replace(
+                config.inpaint, padding_x=0, padding_y=0)
             draw = ImageDraw.Draw(images[idx])
             for k, b in pages_map.get(p.page_number, []):
                 if not b.is_sfx and (translations.get(k, "").strip()
                                      or final_output or include_empty):
                     erase_region(draw, b.x1, b.y1, b.x2, b.y2,
                                  image=images[idx], text_boxes=b.text_boxes,
-                                 inpaint_config=config.inpaint)
+                                 inpaint_config=tight)
             for mr in mask_regions.get(p.page_number, []):
                 erase_region(draw, mr["x1"], mr["y1"], mr["x2"], mr["y2"],
                              image=images[idx], text_boxes=mr["text_boxes"],
-                             inpaint_config=config.inpaint)
+                             inpaint_config=tight)
             _save_page_jpg(project, p.page_number, images[idx], subdir="cleaned")
         ctx.progress(p_start + (p_end - p_start) * (n + 1) / len(todo),
                      f"Cleaned {n + 1}/{len(todo)}")
@@ -1515,21 +1519,20 @@ def _scoped_targets(project: Project, page_number: int | None):
 
 
 # Extra buffer added around brush-stroke polygons before they reach the
-# inpaint mask: users paint a bit wider than the art they want gone. Small
-# on purpose — the brush pass is inpainted WITHOUT the engine's config
-# padding (that padding is for OCR blocks; on marks it erased ~38px past
-# the painted line, the owner wants the brush tight). The frontend's
-# BRUSH_MASK_PAD_PX mirrors this so the mask overlay shows the true area.
-BRUSH_EXTRA_PAD_PX = 4
+# inpaint mask. Zero on purpose: the stored polygon is the full-width outline
+# the user painted, and the mask overlay draws it exactly 1:1. Any inflation
+# here made Clean erase past what the user sees.
+BRUSH_EXTRA_PAD_PX = 0
 
 
 def _expand_polygon(points: list, px: int = BRUSH_EXTRA_PAD_PX) -> list:
     """Offset a closed polygon outward by ~``px`` pixels (ellipse dilation).
 
-    Brush strokes are user-drawn, so the erase area should be slightly
-    more generous than the exact painted line in both the padded and the
-    tight (solid-fill) mask variant. Falls back to the input polygon.
+    With the default of 0 the polygon is returned untouched (the contour
+    round-trip would otherwise wobble vertices for no reason).
     """
+    if px <= 0:
+        return points
     import cv2
     import numpy as np
 

@@ -39,6 +39,7 @@ class CleanIncludeEmptyTests(TestCase):
                                         width=64, height=64)
         self._write_source()
         self.captured: list[dict] = []
+        self.captured_kwargs: list[dict] = []
 
     def _write_source(self):
         directory = (Path(self._media.name) / "projects" / str(self.project.id)
@@ -62,6 +63,7 @@ class CleanIncludeEmptyTests(TestCase):
 
         def fake_inpaint(image, regions, **kwargs):
             self.captured.extend(regions)
+            self.captured_kwargs.append(kwargs)
             return image
 
         job = Job.objects.create(project=self.project, kind=Job.Kind.CLEAN,
@@ -99,6 +101,18 @@ class CleanIncludeEmptyTests(TestCase):
 
         regions = [(r["x1"], r["y1"], r["x2"], r["y2"]) for r in self.captured]
         self.assertIn((blk.x1, blk.y1, blk.x2, blk.y2), regions)
+
+    def test_blocks_pass_carries_no_padding_beyond_the_visible_mask(self):
+        # Mask mode shows the text_boxes polygons + the block bbox exactly;
+        # Clean must not erase a padded area beyond that.
+        self._block(original_text="こんにちは", translation="سلام")
+
+        self._run(include_empty=False)
+
+        self.assertTrue(self.captured_kwargs)
+        self.assertTrue(all(kw.get("pad_x") == 0 and kw.get("pad_y") == 0
+                            for kw in self.captured_kwargs),
+                        self.captured_kwargs)
 
     def test_completely_empty_block_skipped_by_default(self):
         self._block(original_text="", translation="")
@@ -172,20 +186,18 @@ class BrushMarkPaddingTests(TestCase):
             project=self.project, page=self.page,
             points=[[10, 10], [50, 10], [50, 50], [10, 50]])
 
-    def test_region_bbox_inflates_by_the_small_brush_pad_only(self):
+    def test_region_bbox_matches_the_painted_polygon(self):
         from . import services
 
         self._square_mark()
         regions = services._mask_regions_by_page(self.project)
         region = regions[1][0]
-        # Owner: the brush erased far past the painted line — the pad is
-        # pinned at 4px (was 8, plus the engine's 30px config padding).
-        # approxPolyDP's contour simplification wobbles ~1px, allow +-2.
-        self.assertEqual(services.BRUSH_EXTRA_PAD_PX, 4)
-        self.assertAlmostEqual(region["x1"], 10 - 4, delta=2)
-        self.assertAlmostEqual(region["y1"], 10 - 4, delta=2)
-        self.assertAlmostEqual(region["x2"], 50 + 4, delta=2)
-        self.assertAlmostEqual(region["y2"], 50 + 4, delta=2)
+        # What you paint is what Clean erases: the stored polygon already
+        # carries the full brush width and nothing is inflated on top of it.
+        self.assertEqual(services.BRUSH_EXTRA_PAD_PX, 0)
+        self.assertEqual(
+            (region["x1"], region["y1"], region["x2"], region["y2"]),
+            (10, 10, 50, 50))
 
     def test_marks_group_inpaints_without_the_config_padding(self):
         captured: list[dict] = []
