@@ -67,7 +67,18 @@ A full-stack, local-first studio for Persian manga/manhwa translation:
 | 🔑 Translation API key (optional) | — | [OpenRouter](https://openrouter.ai/) or [Gemini](https://aistudio.google.com/apikey) |
 | 🤖 Optional AI features | Run `install-ai.bat` on Windows | see below 👇 |
 
-> 🪟 The desktop app targets **64-bit Windows** (Windows 10/11 recommended; Windows ARM64 works via emulation; **32-bit Windows is not supported**). Running from source is currently tested on Windows — the Linux/macOS port is on the roadmap 👇
+> 🪟 The desktop app targets **64-bit Windows** (32-bit Windows is not supported; running from source is currently tested on Windows). Exact device and CPU support:
+
+| Device / OS | Status | Notes |
+|---|---|---|
+| Windows 10/11 64-bit (x64) | ✅ all features | supported platform |
+| Windows ARM64 | ✅ via x64 emulation | slower; native build on the roadmap |
+| Windows 32-bit | ⛔ | not supported |
+| Linux / macOS | 🔄 source only | no desktop installer |
+
+- **CPU:** any x64 processor. AVX is not required (faster when present). No GPU is used or needed.
+- **RAM:** 8 GB recommended.
+- **Disk:** installer 140 MB; AI features add about 540 MB of download and about 541 MB installed; allow ~2 GB free for working files.
 
 ## 🚀 Quick start: 0 to 100
 
@@ -174,7 +185,7 @@ To enable automatic OCR, Gemini, and LaMa inpainting:
 pip install -r requirements-ai.txt
 ```
 
-The optional AI installation can require several gigabytes of disk space and a substantial download. Exact size and time depend on the system, package wheels, and models downloaded later.
+The optional AI installation needs about 540 MB of download and about 541 MB installed (plus temporary space). Exact size depends on the system and dependency versions.
 
 To install all features from the beginning instead, run this from the `backend` directory:
 
