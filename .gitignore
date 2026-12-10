@@ -30,3 +30,5 @@ backend/studio_engine/models/*.onnx
 backend/studio_engine/models/ocr/
 Thumbs.db
 .DS_Store
+# Local agent planning/design docs (not published)
+docs/superpowers/
