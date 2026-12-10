@@ -186,7 +186,9 @@ fn ensure_python_env_with(roots: &Roots, emit: &dyn Fn(&Event)) -> Result<(), St
             "-m", "pip", "install", "--no-index",
             "--find-links", wheels.to_string_lossy().as_ref(),
             "--target", sp.to_string_lossy().as_ref(),
-            "--no-warn-script-location", "--no-compile",
+            // Same reason as ai.rs phase 2: without --upgrade, pip leaves
+            // existing (possibly half-installed) target dirs untouched.
+            "--no-warn-script-location", "--no-compile", "--upgrade",
             "--progress-bar", "off",
             "-r", req.to_string_lossy().as_ref(),
         ],

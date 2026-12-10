@@ -200,7 +200,7 @@ fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
     let finished = {
         let mut slot = guard.ai_progress.lock().unwrap();
         if let Some(a) = slot.as_mut() {
-            a.step = 3;
+            a.step = 4;
             if a.total > 0 {
                 a.done = a.total;
             }
@@ -327,6 +327,11 @@ fn phase0_fetch(
                 .to_string_lossy().into_owned(),
             "--asset-dest".into(),
             crate::paths::user_data_dir().join("models").to_string_lossy().into_owned(),
+            // One-archive wheel bundle: pip resolves nothing over the network
+            // when it is present. A failed bundle download only warns.
+            "--wheel-bundle".into(),
+            payload.join("backend").join("requirements-ai-bundle.txt")
+                .to_string_lossy().into_owned(),
         ],
         cwd: payload.clone(),
         env: env.to_vec(),
@@ -502,6 +507,16 @@ fn phase0_fetch(
                 if let (Some(p), Some(r)) = (parts.get(1), parts.get(2)) {
                     append_log_line(&format!("fetch warning: {p} — {r}"));
                 }
+            }
+            "BUNDLE_DONE" => {
+                let n: u32 = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                ai_update(app, |a| {
+                    a.step = 2;
+                    a.comment = Some(format!(
+                        "{n} AI packages unpacked from the single download."
+                    ));
+                });
+                emit_ai(app, format!("AI package bundle ready ({n} packages)"), Some(71));
             }
             "ERR" => {
                 let kind = parts.get(1).unwrap_or(&"network");
@@ -692,6 +707,11 @@ fn phase2_offline_install(
             "--target".into(),
             site_packages.to_string_lossy().into_owned(),
             "--no-warn-script-location".into(),
+            // --target refuses to replace existing directories without it,
+            // so a half-installed package (e.g. an interrupted paddle from
+            // v1.0.1) would otherwise survive every repair attempt — pip
+            // prints "Specify --upgrade to force replacement" and moves on.
+            "--upgrade".into(),
             "-r".into(),
             req.to_string_lossy().into_owned(),
         ],
@@ -700,7 +720,29 @@ fn phase2_offline_install(
         label: "pip-ai".into(),
     };
 
-    let run = run_proc(app, state, &spec, |_app, _line| {})?;
+    let counter = Arc::new(AtomicU32::new(0));
+    let run = run_proc(app, state, &spec, move |app, line| {
+        // pip prints one `Processing <wheel>` line per package while it
+        // unpacks the local cache; counting them gives the panel a live
+        // "Installing 23: scipy" instead of a frozen bar.
+        if let Some(pkg) = wheel_package_name(line) {
+            let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
+            ai_update(app, |a| {
+                a.step = 3;
+                a.file = Some(pkg.clone());
+                a.file_pct = None;
+                a.file_total = None;
+                a.comment = Some(format!(
+                    "Installing package {n} from the local cache — no download needed."
+                ));
+            });
+            emit_ai(app, format!("Installing {n}: {pkg}"), Some(93));
+        } else if line.trim_start().starts_with("Installing collected packages") {
+            ai_update(app, |a| {
+                a.comment = Some("Unpacking the installed packages…".into());
+            });
+        }
+    })?;
     if run.ok {
         ai_update(app, |a| {
             a.step = 3;
@@ -966,13 +1008,12 @@ fn phase3_prepare_and_verify(
         label: "ai-warmup".into(),
     };
     let run = run_proc(app, state, &spec, |app, line| {
-        if line.contains("Creating model:") {
+        let friendly = friendly_model_line(line).or_else(|| friendly_check_line(line));
+        if let Some(text) = friendly {
             ai_update(app, |a| {
-                a.comment = Some("Downloading and verifying the PP-OCRv6 model set…".into());
+                a.comment = Some(text.clone());
             });
-            emit_ai(app, line, Some(97));
-        } else if line.starts_with("CHECK ") {
-            emit_ai(app, line, Some(98));
+            emit_ai(app, text, Some(96));
         }
     })?;
 
@@ -994,6 +1035,99 @@ fn phase3_prepare_and_verify(
             Ok(())
         }
         Some(fail) => Err(fail),
+    }
+}
+
+// ── Human-friendly lines for the AI panel ────────────────────────────────────
+
+/// Remove ANSI escape sequences (`\x1b[32m…\x1b[0m`) that PaddleX and pip
+/// emit even when their output is piped.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c2 in chars.by_ref() {
+                    if c2.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Turn a PaddleX model-loading line into one plain sentence, or `None`
+/// when the line is engine noise the user should not see.
+fn friendly_model_line(raw: &str) -> Option<String> {
+    let line = strip_ansi(raw);
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let cached = line.contains("Model files already exist");
+    if !cached && !line.contains("Creating model") {
+        return None;
+    }
+    let what = if line.contains("PP-OCRv6_medium_det") {
+        "text detection"
+    } else if line.contains("PP-OCRv6_medium_rec") {
+        "text recognition"
+    } else if line.contains("textline_ori") {
+        "text orientation"
+    } else {
+        return Some("Preparing the PP-OCRv6 models…".into());
+    };
+    Some(if cached {
+        format!("The {what} model is already downloaded — verifying it…")
+    } else {
+        format!("Preparing the {what} model…")
+    })
+}
+
+/// Turn a `CHECK <name> OK|FAIL <detail>` protocol line into a sentence.
+fn friendly_check_line(raw: &str) -> Option<String> {
+    let rest = raw.trim().strip_prefix("CHECK ")?;
+    let mut parts = rest.splitn(2, ' ');
+    let name = parts.next().unwrap_or("");
+    let tail = parts.next().unwrap_or("").trim();
+    let (ok, detail) = if let Some(d) = tail.strip_prefix("OK") {
+        (true, d.trim())
+    } else if let Some(d) = tail.strip_prefix("FAIL") {
+        (false, d.trim())
+    } else {
+        return None;
+    };
+    Some(match (name, ok) {
+        ("models", true) => "The PP-OCRv6 models are ready.".into(),
+        ("models", false) => format!("The PP-OCRv6 models could not be prepared: {detail}"),
+        ("avx", true) => "The CPU supports the OCR engine.".into(),
+        ("avx", false) => "This CPU cannot run the OCR engine.".into(),
+        (n, true) if n.ends_with("_import") => "The OCR libraries loaded correctly.".into(),
+        (n, false) if n.ends_with("_import") => {
+            format!("The OCR engine could not load: {detail}")
+        }
+        _ => return None,
+    })
+}
+
+/// Package name from a pip `Processing <wheel>` line during the offline
+/// install, so the panel can show "Installing 23: scipy".
+fn wheel_package_name(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("Processing ")?;
+    let file = rest.split(" (from").next().unwrap_or(rest).trim();
+    let base = file.rsplit(['\\', '/']).next().unwrap_or(file);
+    let stem = base.strip_suffix(".whl").unwrap_or(base);
+    let name = stem.split('-').next().unwrap_or("").trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
     }
 }
 
@@ -1184,6 +1318,56 @@ mod tests {
         let d = decide_warmup(&WarmupOutcome::Ok, false);
         assert_eq!(d.health_status, "error");
         assert!(d.failure.is_some());
+    }
+
+    #[test]
+    fn ansi_codes_are_stripped_from_model_lines() {
+        assert_eq!(
+            friendly_model_line("\u{1b}[32mCreating model: ('PP-OCRv6_medium_det', None, None)\u{1b}[0m")
+                .as_deref(),
+            Some("Preparing the text detection model…")
+        );
+    }
+
+    #[test]
+    fn cached_model_lines_say_they_are_being_verified() {
+        let line = "Model files already exist. Using cached files. To redownload, please delete the directory manually: `C:\\Users\\x\\.paddlex\\official_models\\PP-OCRv6_medium_rec`";
+        assert_eq!(
+            friendly_model_line(line).as_deref(),
+            Some("The text recognition model is already downloaded — verifying it…")
+        );
+    }
+
+    #[test]
+    fn unknown_model_lines_have_no_friendly_text() {
+        assert_eq!(friendly_model_line("ReduceMeanCheckIfOneDNNSupport"), None);
+    }
+
+    #[test]
+    fn check_lines_become_sentences_with_their_detail() {
+        assert_eq!(
+            friendly_check_line("CHECK models OK").as_deref(),
+            Some("The PP-OCRv6 models are ready.")
+        );
+        assert_eq!(
+            friendly_check_line("CHECK paddle_import OK").as_deref(),
+            Some("The OCR libraries loaded correctly.")
+        );
+        let failed = friendly_check_line("CHECK models FAIL missing: PP-OCRv6_medium_rec/inference.pdiparams")
+            .unwrap();
+        assert!(failed.contains("missing: PP-OCRv6_medium_rec/inference.pdiparams"), "{failed}");
+    }
+
+    #[test]
+    fn pip_processing_lines_name_the_package() {
+        assert_eq!(
+            wheel_package_name(
+                "Processing c:\\Users\\x\\Vira\\ai-cache\\wheels\\paddlepaddle-3.2.2-cp310-cp310-win_amd64.whl (from -r requirements-ai.txt (line 4))"
+            )
+            .as_deref(),
+            Some("paddlepaddle")
+        );
+        assert_eq!(wheel_package_name("Requirement already satisfied: numpy"), None);
     }
 
     #[test]

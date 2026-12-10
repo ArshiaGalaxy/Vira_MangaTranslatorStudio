@@ -366,6 +366,13 @@ body {
 }
 .ai-steps li.active .ai-num { background: var(--amber); color: #2a2109; }
 
+@keyframes ai-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 209, 102, 0.45); }
+  70% { box-shadow: 0 0 0 7px rgba(255, 209, 102, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 209, 102, 0); }
+}
+.ai-steps li.active .ai-num { animation: ai-pulse 1.6s ease-out infinite; }
+
 .ai-steps li.done {
   color: var(--green);
   border-color: rgba(67, 199, 139, 0.35);
@@ -405,6 +412,13 @@ body {
   line-height: 1.5;
   border-left: 2px solid var(--accent);
   padding-left: 11px;
+}
+
+.ai-elapsed {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── AI size breakdown (answers "what am I downloading?") ──────────────── */
