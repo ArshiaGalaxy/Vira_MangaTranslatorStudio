@@ -102,9 +102,19 @@ Three problems hit the same surface at once:
   always fail on a legacy environment, since the ONNX models arrive with this
   very install). It runs at the end, as the final verify.
 - If the final verify fails: the existing Try again re-runs the install with
-  force. If it fails again, the error text points to closing Vira and running
-  `reset-ai-marker.bat` (the full-wipe path needs Vira closed; no in-app wipe
-  is built in this round).
+  force. The repair ladder never asks the user to close the app:
+  1. **Try again** — force reinstall (incremental).
+  2. **Deep repair** (new button): remove obsolete packages, force-reinstall
+     the AI set from the local wheels, clear the marker, re-run
+     prepare/verify. Safe while the studio runs (AI packages are only used by
+     OCR child processes; installs are serialized by `AI_RUNNING`).
+  3. **Full reset** (new button, offered when Deep repair fails): if studio
+     services are running, stop them through the supervisor's stop mechanism
+     (`stopping` + generation bump), wipe site-packages, reinstall core from
+     the bundled wheels, re-run the AI install, then restart the services and
+     reload the studio page. The button warns that the studio will restart.
+- `reset-ai-marker.bat` stays documented only as the last resort when the
+  launcher itself cannot run.
 - After a successful install + verify, prune `%LOCALAPPDATA%\Vira\ai-cache\wheels`:
   delete wheels whose `name-version` is not among the installed distributions
   (this drops old paddle/torch wheels). pip's own global cache is left alone.
@@ -130,7 +140,12 @@ Three problems hit the same surface at once:
   2→70→88→92→95→100 mapping, CSS-animated). No aggregate-bytes denominator:
   the spec lines carry no sizes, so a true total is not known up-front.
 - The exact byte information lives in the per-file bar (name, %, MB done / MB
-  total) plus a “file i of n” counter for downloads.
+  total), a “file i of n” counter, and the running total downloaded so far.
+- Per-file speed and ETA are computed in the UI from successive progress
+  events (display-only).
+- Copy is rewritten for every phase so each line says what is happening and
+  why it can take a while (“Downloading the text-reading models (2 of 3)…”),
+  with technical names kept in the logs.
 - Indeterminate shimmer bar for phases without byte counts (cleanup, pip
   install, final test).
 - Step chips: spinner on the active step, check on done (the pulse already
@@ -197,8 +212,9 @@ Add to `README.md` (fa) and `README.en.md` (en):
    files (not the app version, not a manual constant). Legacy `ok` markers map
    to "older generation".
 2. **Cleanup failure handling:** best-effort; the install continues; the
-   final verify decides. No in-app full wipe this round; the retry path after
-   repeated failure is Try again, then close Vira + `reset-ai-marker.bat`.
+   final verify decides. The repair ladder is fully in-app (Try again →
+   Deep repair → Full reset with an automatic service restart on the owner's
+   request, 2026-12-10); the external `.bat` is only for a dead launcher.
 3. **Progress denominator:** phase-based overall bar (monotonic) + per-file
    byte bar + file counter; shimmer for indeterminate phases.
 4. **Cache cleanup:** prune Vira's own `ai-cache\wheels` to installed
