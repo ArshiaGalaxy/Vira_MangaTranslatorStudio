@@ -20,7 +20,7 @@ use crate::paths::{append_log_line, vira_home_dir};
 use crate::proc;
 use crate::runtime::MARKER_AI;
 use crate::state::{AiProgress, AiState, Event, SharedState, Stage};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -183,6 +183,15 @@ fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
         ));
     }
 
+    // Older installs carry paddle/torch-era files the ONNX engine never uses.
+    ai_update(app, |a| {
+        a.comment = Some("Checking for AI files from an older version…".into());
+    });
+    let home = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    cleanup_legacy(app, &py, &sp, &payload, &env, &home);
+
     phase0_fetch(app, &state, &py, &fetcher, &req, &wheels, &payload, &env)?;
     phase1_pip_download(app, &state, &py, &req, &wheels, &payload, &env)?;
     phase2_offline_install(app, &state, &py, &req, &wheels, &sp, &payload, &env)?;
@@ -216,6 +225,118 @@ fn run_install(app: &AppHandle, force: bool) -> Result<(), Fail> {
     }
     guard.emit(&ev);
     Ok(())
+}
+
+// ── Legacy cleanup: paddle/torch-era files from older installs ──────────────
+
+/// Distributions from the paddle/torch era that the ONNX engine never uses.
+const OBSOLETE_AI: &[&str] = &[
+    "paddlepaddle", "paddlepaddle-gpu", "paddlex", "torch", "torchvision", "torchaudio",
+];
+
+#[derive(Debug, Default, PartialEq)]
+struct CleanupPlan {
+    distributions: Vec<String>,
+    dirs: Vec<PathBuf>,
+}
+
+fn cleanup_plan(installed: &[String], home: &Path) -> CleanupPlan {
+    let distributions = installed
+        .iter()
+        .filter(|name| {
+            let n = name.to_ascii_lowercase().replace('_', "-");
+            OBSOLETE_AI.iter().any(|o| n == *o)
+        })
+        .cloned()
+        .collect();
+    // Both paths are always reported; the executor skips missing ones.
+    let dirs = vec![home.join(".paddlex"), home.join(".paddle")];
+    CleanupPlan { distributions, dirs }
+}
+
+/// Distribution names from the `*.dist-info` directories in site-packages.
+fn installed_distributions(sp: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(sp) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".dist-info")?;
+            let (dist, _version) = stem.rsplit_once('-')?;
+            Some(dist.to_string())
+        })
+        .collect()
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .map(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                dir_size(&p)
+            } else {
+                e.metadata().map(|m| m.len()).unwrap_or(0)
+            }
+        })
+        .sum()
+}
+
+/// Remove paddle/torch-era leftovers. Best-effort: every failure is logged and
+/// the install continues; returns the bytes freed from the cache dirs.
+fn cleanup_legacy(
+    app: &AppHandle,
+    py: &Path,
+    sp: &Path,
+    cwd: &Path,
+    env: &[(String, String)],
+    home: &Path,
+) -> u64 {
+    let plan = cleanup_plan(&installed_distributions(sp), home);
+    if !plan.distributions.is_empty() {
+        append_log_line(&format!(
+            "legacy AI cleanup: removing {}",
+            plan.distributions.join(", ")
+        ));
+        let mut args = vec!["-m", "pip", "uninstall", "-y"];
+        args.extend(plan.distributions.iter().map(String::as_str));
+        match proc::run_oneshot(py, &args, cwd, env, "pip-uninstall") {
+            Ok(out) if !out.status.success() => append_log_line(&format!(
+                "legacy AI cleanup: pip uninstall exited {} (continuing)",
+                out.status
+            )),
+            Err(e) => append_log_line(&format!(
+                "legacy AI cleanup: pip uninstall failed to start: {e} (continuing)"
+            )),
+            _ => {}
+        }
+    }
+    let mut freed = 0u64;
+    for dir in &plan.dirs {
+        let size = dir_size(dir);
+        if std::fs::remove_dir_all(dir).is_ok() {
+            freed += size;
+            append_log_line(&format!(
+                "legacy AI cleanup: removed {} ({:.0} MB)",
+                dir.display(),
+                size as f64 / 1_048_576.0
+            ));
+        }
+    }
+    if freed > 0 {
+        ai_update(app, |a| {
+            a.comment = Some(format!(
+                "Removed old AI files ({:.0} MB freed).",
+                freed as f64 / 1_048_576.0
+            ));
+        });
+    }
+    freed
 }
 
 // ── Phase 0: resumable, verified pre-fetch of the pinned wheels ──────────────
@@ -1380,5 +1501,25 @@ mod tests {
         // The bug: a marker from an earlier "success" made Retry do nothing.
         assert!(!skip_install(true, true));
         assert!(!skip_install(false, false));
+    }
+
+    #[test]
+    fn cleanup_plan_lists_only_obsolete_packages() {
+        let home = PathBuf::from("C:/Users/x");
+        let installed = vec![
+            "paddlepaddle".into(), "PaddleX".into(), "torch".into(),
+            "paddleocr".into(), "onnxruntime".into(), "numpy".into(),
+        ];
+        let plan = cleanup_plan(&installed, &home);
+        assert_eq!(plan.distributions, vec!["paddlepaddle", "PaddleX", "torch"]);
+    }
+
+    #[test]
+    fn cleanup_plan_includes_the_paddle_cache_dirs() {
+        let plan = cleanup_plan(&[], &PathBuf::from("C:/Users/x"));
+        assert!(plan.distributions.is_empty());
+        assert_eq!(plan.dirs.len(), 2);
+        assert!(plan.dirs[0].ends_with(".paddlex"));
+        assert!(plan.dirs[1].ends_with(".paddle"));
     }
 }
