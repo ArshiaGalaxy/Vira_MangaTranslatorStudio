@@ -37,6 +37,8 @@
 **Files:**
 - Modify: `desktop/src-tauri/src/runtime.rs` (`MARKER_AI` at line 14; `ai_installed_in` at lines 239-261)
 - Modify: `desktop/src-tauri/src/ai.rs` (marker write at line 194; marker clear at line 114)
+- Modify: `desktop/src-tauri/src/state.rs` (`AiState`, line 31)
+- Modify: `desktop/src-tauri/src/setup.rs` (lines 148-156)
 - Test: `#[cfg(test)] mod tests` in `runtime.rs`
 
 **Interfaces:**
@@ -45,6 +47,7 @@
   - `pub fn ai_generation(payload: &Path) -> String` — returns `"gen=<16 hex>"`.
   - `pub fn marker_generation(sp: &Path) -> Option<String>` — `None` for a missing or legacy (`ok`) marker.
   - `pub fn ai_generation_matches(sp: &Path, payload: &Path) -> bool`.
+  - `AiState::UpdateAvailable` (serialized `update_available`).
 
 - [ ] **Step 1: Write the failing tests** in `runtime.rs`'s test module (use `std::env::temp_dir()` with a unique subdir, like the existing tests):
 
@@ -182,15 +185,31 @@ Line 194: replace `std::fs::write(sp.join(MARKER_AI), "ok")` with
 `std::fs::write(sp.join(MARKER_AI), crate::runtime::ai_generation(&payload))`.
 Line 114 (force path) already removes the marker; keep it.
 
-- [ ] **Step 6: Run the tests**
+- [ ] **Step 6: Add the `UpdateAvailable` state**
+
+`state.rs`:
+
+```rust
+pub enum AiState {
+    Unknown,
+    NotInstalled,
+    UpdateAvailable,
+    Installing,
+    Installed,
+}
+```
+
+`setup.rs` (lines 148-156): when `ai_installed` is false but a marker file exists (`runtime::marker_generation(&roots.site_packages).is_some()` or any marker), set `AiState::UpdateAvailable`; when no marker exists, `NotInstalled`; when `ai_installed`, `Installed`.
+
+- [ ] **Step 7: Run the tests**
 
 Run: `cargo test` (in `desktop\src-tauri`)
 Expected: all pass (the new tests plus the existing 45).
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
-git add desktop/src-tauri/src/runtime.rs desktop/src-tauri/src/ai.rs
+git add desktop/src-tauri/src/runtime.rs desktop/src-tauri/src/ai.rs desktop/src-tauri/src/state.rs desktop/src-tauri/src/setup.rs
 git commit -m "feat(launcher): AI install generation fingerprint so updates are detected"
 ```
 
@@ -506,6 +525,21 @@ git commit -m "feat(launcher): in-app full AI reset with automatic studio restar
 - [ ] **Step 2: Verify**
 
 Run the launcher in dev (`npm`/tauri dev per `desktop/README.md`) and check the card in a browser; no technical model names (PP-OCRv6, paddlepaddle) are visible anywhere in the launcher copy.
+
+- [ ] **Step 2b: Badge for the update state**
+
+In `app.js` `setAiState`, add:
+
+```js
+} else if (state === "update_available") {
+  els.aiBadge.textContent = "update available";
+  els.aiBadge.className = "badge";
+  els.installAi.disabled = false;
+  els.installAi.textContent = "Update AI";
+}
+```
+
+and in the snapshot sync (`init`), map `snap.ai_state === "update_available"` to it before the final `else`.
 
 - [ ] **Step 3: Commit**
 
