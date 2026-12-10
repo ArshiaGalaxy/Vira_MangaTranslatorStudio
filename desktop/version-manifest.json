@@ -1,11 +1,11 @@
 {
-  "version": "1.0.3",
-  "download_url": "https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/v1.0.3/Vira_1.0.3_x64-setup.exe",
-  "sha256": "9d8ba50facd3a30a3cc1c0e5bc833c4dc28692ec1df360ec0c13fd733d55ce8f",
-  "release_notes": "Vira MangaTranslatorStudio 1.0.3 — archive chapter import: you can now open a ZIP or CBZ chapter directly as a new project, or append one to an existing project. Page images are ordered naturally by filename, folders are flattened, junk entries are skipped, and the same 300-page / 20 MB / 500 MB safety limits as link import apply (encrypted or oversized archives are rejected with a clear message). This build also hardens AI installation: PP-OCRv6 is the only OCR model set (prepared and verified before AI is marked installed), AVX is no longer required, and Install AI gained a force-repair mode.",
-  "published_at": "2026-12-06T21:06:36Z",
+  "version": "1.0.4",
+  "download_url": "https://github.com/ArshiaGalaxy/Vira_MangaTranslatorStudio/releases/download/v1.0.4/Vira_1.0.4_x64-setup.exe",
+  "sha256": "86975718b54adad9be976ea94dc007ed876f014ab6e7ed440adc8e70f0728841",
+  "release_notes": "Vira MangaTranslatorStudio 1.0.4 — سلامت موتور تشخیص متن (OCR): برنامه هنگام اجرا سلامت موتور OCR (ONNX Runtime) را بررسی می‌کند و وضعیت را در صفحهٔ شروع نشان می‌دهد؛ اگر موتور آماده نباشد، استخراج صفحه به‌جای خطای ۵۰۰ پیام فارسی روشن با دکمهٔ تعمیر می‌دهد و در فضای کاری بنر هشدار با یک کلیک «Install AI» را دوباره اجرا می‌کند. پایداری بیشتر: اگر پروسهٔ پایتون به هر دلیلی از کار بیفتد، سرویس به‌صورت خودکار (حداکثر ۳ بار در ۱۰ دقیقه) راه‌اندازی می‌شود و استودیو از کار نمی‌افتد؛ فایل‌های DLL مورد نیاز موتور OCR همراه برنامه عرضه می‌شوند تا روی رایانه‌های بدون Visual C++ هم کار کند. سایر بهبودها: نصب AI حالا بعد از آماده‌سازی مدل‌ها سالم‌بودن موتور را واقعاً بررسی می‌کند و دیگر گزارش جعلی «نصب شد» نمی‌دهد؛ و مشکل ناقص نصب‌شدن بسته‌های AI در نسخه‌های قبلی رفع شده است.",
+  "published_at": "2026-12-10T09:59:46Z",
   "minimum_version": "0.0.0",
   "mandatory": false,
-  "file_size": 139496511,
+  "file_size": 140046807,
   "platform": "windows-x64"
 }
