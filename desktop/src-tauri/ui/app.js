@@ -284,6 +284,7 @@ async function init() {
       // The release check may have answered before this page loaded.
       if (snap.update) renderUpdate(snap.update);
       if (snap.ai_state === "installed") setAiState("installed");
+      else if (snap.ai_state === "update_available") setAiState("update_available");
       else if (snap.ai_state === "not_installed") setAiState("not_installed");
       else setAiState("installing");
     }
@@ -431,6 +432,11 @@ function setAiState(state) {
     els.aiBadge.className = "badge ok";
     els.installAi.disabled = true;
     els.installAi.textContent = "AI ready";
+  } else if (state === "update_available") {
+    els.aiBadge.textContent = "update available";
+    els.aiBadge.className = "badge";
+    els.installAi.disabled = false;
+    els.installAi.textContent = "Update AI";
   } else if (state === "not_installed") {
     els.aiBadge.textContent = "not installed";
     els.aiBadge.className = "badge miss";
