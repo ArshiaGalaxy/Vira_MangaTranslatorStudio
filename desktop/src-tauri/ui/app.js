@@ -324,10 +324,7 @@ async function init() {
       });
       // The release check may have answered before this page loaded.
       if (snap.update) renderUpdate(snap.update);
-      if (snap.ai_state === "installed") setAiState("installed");
-      else if (snap.ai_state === "update_available") setAiState("update_available");
-      else if (snap.ai_state === "not_installed") setAiState("not_installed");
-      else setAiState("installing");
+      applyAiState(snap.ai_state);
     }
   } catch (e) {
     // ignore
@@ -397,6 +394,15 @@ function handleMessage(payload) {
       els.message.textContent = message || "Ready — press Start to open the studio.";
       setAiMode(false);
       clearError();
+      // The initial snapshot usually lands before setup decides the AI
+      // state (Unknown); re-read it now that Ready has been reached.
+      const tauri = window.__TAURI__;
+      if (tauri) {
+        tauri.core
+          .invoke("get_snapshot")
+          .then((s) => s && applyAiState(s.ai_state))
+          .catch(() => {});
+      }
       break;
     }
     case "ports":
@@ -491,14 +497,30 @@ function setAiState(state) {
     els.aiBadge.className = "badge miss";
     els.installAi.disabled = false;
     els.installAi.textContent = "Install AI";
-  } else {
+  } else if (state === "installing") {
     els.aiBadge.textContent = "installing…";
     els.aiBadge.className = "badge";
     // A snapshot of "installing" means a run is live (state is in-memory
     // only, so this can't be a stale post-restart value) — block double-clicks.
     els.installAi.disabled = true;
     els.installAi.textContent = "Installing…";
+  } else {
+    // Unknown: setup has not decided yet. Never pretend an install is
+    // running — that would disable the only repair button.
+    els.aiBadge.textContent = "checking…";
+    els.aiBadge.className = "badge";
+    els.installAi.disabled = true;
+    els.installAi.textContent = "Install AI";
   }
+}
+
+/** Map a serialized AiState (snapshot or event) to the badge. */
+function applyAiState(state) {
+  if (state === "installed") setAiState("installed");
+  else if (state === "update_available") setAiState("update_available");
+  else if (state === "not_installed") setAiState("not_installed");
+  else if (state === "installing") setAiState("installing");
+  else setAiState("unknown");
 }
 
 init();
