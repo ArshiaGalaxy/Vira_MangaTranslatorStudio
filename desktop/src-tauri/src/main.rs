@@ -37,6 +37,7 @@ fn main() {
             commands::start_studio,
             commands::retry_setup,
             commands::install_ai,
+            commands::full_reset_ai,
             commands::open_logs,
             commands::open_url,
             commands::check_update,

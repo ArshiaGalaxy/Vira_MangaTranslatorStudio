@@ -27,6 +27,7 @@ const els = {
   aiComment: $("ai-comment"),
   aiActions: $("ai-actions"),
   aiDeep: $("ai-deep"),
+  aiReset: $("ai-reset"),
   // New-version banner.
   banner: $("update-banner"),
   updTitle: $("upd-title"),
@@ -40,6 +41,8 @@ const els = {
 
 /** Last UpdateInfo pushed by Rust (null until the release check answers). */
 let update = null;
+/** Which AI repair is running: "install" | "deep" | "reset". */
+let aiMode = "install";
 
 function setProgress(p) {
   const v = Math.max(0, Math.min(100, Number(p) || 0));
@@ -217,10 +220,23 @@ async function init() {
   els.aiDeep.addEventListener("click", () => {
     els.aiDeep.disabled = true;
     els.installAi.disabled = true;
+    aiMode = "deep";
     clearError();
     invoke("install_ai", { force: true, deep: true }).catch((e) => {
       setError("Deep repair could not start", String(e));
       els.aiDeep.disabled = false;
+    });
+  });
+  els.aiReset.addEventListener("click", () => {
+    if (!window.confirm("This will restart the studio. Continue?")) return;
+    els.aiReset.disabled = true;
+    els.aiDeep.disabled = true;
+    els.installAi.disabled = true;
+    aiMode = "reset";
+    clearError();
+    invoke("full_reset_ai").catch((e) => {
+      setError("Full reset could not start", String(e));
+      els.aiReset.disabled = false;
     });
   });
 
@@ -363,6 +379,8 @@ function handleMessage(payload) {
         els.installAi.textContent = "Retry install";
         els.aiActions.classList.remove("hidden");
         els.aiDeep.disabled = false;
+        // Full reset is the last rung: only after a Deep repair failed.
+        els.aiReset.classList.toggle("hidden", aiMode !== "deep");
         setAiMode(true);
       } else if (progress >= 100) {
         els.title.textContent = "AI libraries installed";

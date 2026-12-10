@@ -349,6 +349,25 @@ fn start_flow(app: &tauri::AppHandle, state: &Mutex<SharedState>) -> Result<(), 
     Ok(())
 }
 
+/// Stop every studio child for an in-app full reset: mark the shutdown first
+/// (so no supervisor restarts Django), invalidate the current generation,
+/// then kill the tracked process trees.
+///
+/// Unlike `proc::cleanup_all`, the job object stays alive so the post-reset
+/// start can track its children again.
+pub fn stop_for_reset(state: &Mutex<SharedState>) {
+    {
+        let guard = state.lock().unwrap();
+        guard.stopping.store(true, Ordering::SeqCst);
+        guard.start_generation.fetch_add(1, Ordering::SeqCst);
+        let spawned = guard.spawned.lock().unwrap();
+        for t in spawned.iter() {
+            t.kill_tree();
+        }
+    }
+    state.lock().unwrap().spawned.lock().unwrap().clear();
+}
+
 /// Rebuild the runserver SpawnSpec from SharedState and spawn Django,
 /// pushing its Tracked entry. Used by start_flow AND the supervisor.
 fn spawn_backend(state: &Mutex<SharedState>) -> Result<std::process::Child, StageErr> {

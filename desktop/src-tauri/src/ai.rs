@@ -401,6 +401,95 @@ fn installed_name_versions(sp: &Path) -> HashSet<String> {
         .collect()
 }
 
+// ── Full reset: wipe, reinstall core + AI, restart the studio ───────────────
+
+/// In-app last resort when Deep repair cannot fix the environment: stop the
+/// studio, wipe site-packages, reinstall core and AI from the bundled
+/// payload, then start the studio again. No app exit is ever required.
+pub fn full_reset_async(app: AppHandle) {
+    std::thread::spawn(move || {
+        if crate::setup::AI_RUNNING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            emit_ev(&app, Event::new(Stage::AiInstall, "AI installation already in progress"));
+            return;
+        }
+        if let Err((title, detail)) = full_reset(&app) {
+            fail(&app, title, detail);
+        }
+        crate::setup::AI_RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+fn full_reset(app: &AppHandle) -> Result<(), Fail> {
+    let state = app.state::<Mutex<SharedState>>();
+    let (payload, sp) = {
+        let guard = state.lock().unwrap();
+        // Bind inside the block so temporary guards drop before `guard`.
+        let pair = (
+            guard.payload_root.lock().unwrap().clone(),
+            guard.site_packages.lock().unwrap().clone(),
+        );
+        pair
+    };
+    let Some(payload) = payload else {
+        return Err((
+            "Installation setup problem".into(),
+            "Application payload not found.".into(),
+        ));
+    };
+    let Some(sp) = sp else {
+        return Err((
+            "Installation setup problem".into(),
+            "Python environment not prepared.".into(),
+        ));
+    };
+
+    // 1) Stop every studio child first: the supervisor must not resurrect
+    // Django while its files are being replaced.
+    let stop = "Stopping the studio for a full reset…";
+    emit_ai(app, stop, Some(2));
+    crate::services::stop_for_reset(&state);
+
+    // 2) Wipe the Python environment.
+    append_log_line(&format!("full reset: wiping {}", sp.display()));
+    if let Err(e) = std::fs::remove_dir_all(&sp) {
+        append_log_line(&format!("full reset: wipe warning: {e}"));
+    }
+    std::fs::create_dir_all(&sp).map_err(|e| {
+        (
+            "Reset problem".into(),
+            format!("Cannot recreate the Python environment: {e}"),
+        )
+    })?;
+
+    // 3) Reinstall core from the bundled wheels (offline).
+    emit_ai(app, "Reinstalling Vira libraries…", Some(5));
+    let roots = crate::paths::resolve_roots(payload);
+    {
+        let guard = state.lock().unwrap();
+        crate::runtime::ensure_python_env(&guard, &roots).map_err(|e| {
+            (
+                "Reset problem".into(),
+                format!("Core reinstall failed: {e}"),
+            )
+        })?;
+    }
+
+    // 4) Reinstall AI and verify it.
+    run_install(app, true, true)?;
+
+    // 5) Bring the studio back.
+    emit_ai(app, "Starting the studio again…", Some(99));
+    crate::services::run_start(app.clone());
+    emit_ev(
+        app,
+        Event::new(Stage::AiInstall, "Reset complete — restarting the studio"),
+    );
+    Ok(())
+}
+
 // ── Phase 0: resumable, verified pre-fetch of the pinned wheels ──────────────
 
 /// Ask `ai_fetch.py --print-proxy` for the effective proxy configuration:

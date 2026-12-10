@@ -35,6 +35,11 @@ pub fn install_ai(app: tauri::AppHandle, force: Option<bool>, deep: Option<bool>
 }
 
 #[tauri::command]
+pub fn full_reset_ai(app: tauri::AppHandle) {
+    ai::full_reset_async(app);
+}
+
+#[tauri::command]
 pub fn ai_state(state: tauri::State<'_, Mutex<SharedState>>) -> AiState {
     let guard = state.lock().unwrap();
     let current = *guard.ai_state.lock().unwrap();
