@@ -39,6 +39,42 @@ pub fn full_reset_ai(app: tauri::AppHandle) {
     ai::full_reset_async(app);
 }
 
+/// Re-run the OCR health probe after an in-app AI install and push the
+/// result to the launcher checklist (the bootstrap row is painted once).
+#[tauri::command]
+pub fn check_ocr_health(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let state = app.state::<Mutex<SharedState>>();
+        let (payload, secret, bp, fp) = {
+            let guard = state.lock().unwrap();
+            // Bind inside the block so temporary guards drop before `guard`.
+            let quad = (
+                guard.payload_root.lock().unwrap().clone(),
+                guard.secret_key.lock().unwrap().clone(),
+                guard.backend_port.load(Ordering::SeqCst) as u16,
+                guard.frontend_port.load(Ordering::SeqCst) as u16,
+            );
+            quad
+        };
+        let Some(payload) = payload else { return; };
+        let roots = crate::paths::resolve_roots(payload);
+        let Some(py) = crate::runtime::python_exe(&roots) else { return; };
+        let backend_dir = crate::runtime::backend_dir(&roots);
+        let env = crate::runtime::python_env(&roots, &secret, bp, fp);
+        let health = crate::ocr::run(&py, &backend_dir, &env);
+        crate::paths::append_log_line(&format!(
+            "ocr health (post-install): {} ({}) {}",
+            health.status, health.reason, health.detail
+        ));
+        let guard = state.lock().unwrap();
+        guard.emit(
+            &Event::new(Stage::OcrHealth, crate::ocr::health_line(&health.reason))
+                .reason(health.reason.as_str())
+                .progress(60),
+        );
+    });
+}
+
 #[tauri::command]
 pub fn open_logs(state: tauri::State<'_, Mutex<SharedState>>) {
     let guard = state.lock().unwrap();

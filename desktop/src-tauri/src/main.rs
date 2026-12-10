@@ -38,6 +38,7 @@ fn main() {
             commands::retry_setup,
             commands::install_ai,
             commands::full_reset_ai,
+            commands::check_ocr_health,
             commands::open_logs,
             commands::open_url,
             commands::check_update,

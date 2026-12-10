@@ -450,6 +450,12 @@ function handleMessage(payload) {
         els.message.textContent =
           message || "AI libraries installed — press Start to open the studio.";
         els.start.disabled = false;
+        // The OCR checklist row was painted before this install: re-check it
+        // now instead of leaving a stale red line.
+        const ocrRow = stageRows().ocrhealth;
+        if (ocrRow) ocrRow.lastChild.textContent = "OCR engine: re-checking…";
+        const tauri = window.__TAURI__;
+        if (tauri) tauri.core.invoke("check_ocr_health").catch(() => {});
       }
       break;
     }
