@@ -15,7 +15,7 @@ from comic_translator.models import Block
 from comic_translator.renderer import (
     _luminance,
     _resolve_text_color,
-    _reshape_persian,
+    _reshape_for_draw,
     _sample_bg_color,
     _text_width,
     find_font,
@@ -61,14 +61,13 @@ def _render_text_on_transparent(
         return None
 
     page_w, page_h = bg_image.size
-    shaped = _reshape_persian(text)
 
     fp = font_path or find_font(font_config, font_type)
     if font_size_max is not None:
         effective_max = max(font_config.size_min, font_size_max)
     else:
         effective_max = max(font_config.size_min, int(font_config.size_max * size_factor))
-    font, lines, fs = fit_font_size(shaped, fp, box_w, box_h,
+    font, lines, fs = fit_font_size(text, fp, box_w, box_h,
                                     effective_max, font_config.size_min)
 
     bg_color = _sample_bg_color(bg_image, x1, y1, x2, y2)
@@ -89,7 +88,7 @@ def _render_text_on_transparent(
     draw = ImageDraw.Draw(layer)
 
     spacing = max(8, fs // 3)
-    joined = "\n".join(lines)
+    joined = _reshape_for_draw("\n".join(lines))
     bbox = draw.multiline_textbbox((0, 0), joined, font=font, spacing=spacing, align="center")
     text_w = bbox[2] - bbox[0]
     text_h = bbox[3] - bbox[1]

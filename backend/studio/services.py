@@ -7,6 +7,7 @@ can still serve non-engine endpoints when AI dependencies are missing.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
 import re
@@ -439,6 +440,87 @@ def _save_page_jpg(project: Project, page_number: int, image: Image.Image,
     if image.mode != "RGB":
         image = image.convert("RGB")
     image.save(out_dir / f"page-{page_number}.jpg", "JPEG", quality=90, optimize=True)
+
+
+CLEAN_STAMP_VERSION = 1
+
+
+def _clean_stamp_path(project: Project, page_number: int) -> Path:
+    return _project_media(project) / "cleaned" / f"page-{page_number}.json"
+
+
+def _clean_stamp_fingerprint(block, translation: str, config) -> str:
+    """Fingerprint the exact erase input for one block.
+
+    Render may skip re-erasing a block only when Clean erased the same
+    geometry, text boxes, translation and inpaint settings.
+    """
+    inp = config.inpaint
+    raw = {
+        "translation": translation,
+        "rect": [int(block.x1), int(block.y1), int(block.x2), int(block.y2)],
+        "text_boxes": block.text_boxes or [],
+        "inpaint": [
+            inp.method, int(inp.padding_x), int(inp.padding_y),
+            int(inp.cv_auto_mask_pad), float(inp.cv_auto_solid_ratio),
+            int(inp.cv_auto_color_bucket), int(inp.opencv_radius),
+            inp.opencv_method,
+        ],
+    }
+    blob = json.dumps(raw, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _write_clean_stamp(project: Project, page_number: int,
+                       blocks: dict[str, str]) -> None:
+    """Record which blocks were erased into cleaned/page-N.jpg.
+
+    Render reads it to avoid inpainting a page a second time (LaMa costs
+    seconds per complex region); a missing or mismatching entry keeps the
+    old, safe behavior of erasing again.
+    """
+    path = _clean_stamp_path(project, page_number)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"version": CLEAN_STAMP_VERSION, "blocks": blocks}
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _read_clean_stamp(project: Project, page_number: int) -> dict[str, str] | None:
+    path = _clean_stamp_path(project, page_number)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.debug("Ignoring unreadable clean stamp for page %s: %s",
+                     page_number, exc)
+        return None
+    if not isinstance(payload, dict) or payload.get("version") != CLEAN_STAMP_VERSION:
+        logger.debug("Ignoring stale clean stamp for page %s", page_number)
+        return None
+    blocks = payload.get("blocks")
+    return blocks if isinstance(blocks, dict) else None
+
+
+def _save_cleaned_page(project: Project, page_number: int, image: Image.Image,
+                       stamp: dict[str, str] | None = None) -> None:
+    """Save cleaned/page-N.jpg and its stamp as one unit.
+
+    The old stamp is removed BEFORE the image is overwritten: a crash or a
+    failed stamp write then leaves no stamp (Render falls back to the full
+    erase) instead of a stamp describing the previous image.
+    """
+    _clean_stamp_path(project, page_number).unlink(missing_ok=True)
+    _save_page_jpg(project, page_number, image, subdir="cleaned")
+    if stamp is None:
+        return
+    try:
+        _write_clean_stamp(project, page_number, stamp)
+    except OSError as exc:
+        logger.warning("Could not write clean stamp for page %s: %s",
+                       page_number, exc)
 
 
 def _load_page_image(project: Project, page_number: int) -> Image.Image | None:
@@ -1333,22 +1415,32 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
         project, {p.page_number for p in pages}
     )
 
-    def _page_regions(p) -> list[dict]:
+    def _erase_blocks(p) -> list[tuple[str, object]]:
         # Erase every non-SFX block that has a translation. Untranslated
         # blocks (text-carrying or completely empty) are erased only on
         # an explicitly confirmed Clean (include_empty) or in
         # final-output mode — a declined Clean keeps them visible.
-        return [b.region for k, b in pages_map.get(p.page_number, [])
-                if not b.is_sfx
-                and (translations.get(k, "").strip()
-                     or final_output or include_empty)]
+        return [
+            (k, b) for k, b in pages_map.get(p.page_number, [])
+            if not b.is_sfx
+            and (translations.get(k, "").strip() or final_output or include_empty)
+        ]
+
+    def _page_regions(p) -> list[dict]:
+        return [b.region for _k, b in _erase_blocks(p)]
+
+    def _page_stamp(p) -> dict[str, str]:
+        return {
+            k: _clean_stamp_fingerprint(b, translations.get(k, "").strip(), config)
+            for k, b in _erase_blocks(p)
+        }
 
     todo = [(idx, p, img) for idx, (p, img) in enumerate(zip(pages, images))
             if _page_regions(p) or mask_regions.get(p.page_number)]
     if not todo:
         ctx.log("nothing to erase — marking cleaned as original")
         for idx, p, img in zip(range(len(pages)), pages, images):
-            _save_page_jpg(project, p.page_number, img, subdir="cleaned")
+            _save_cleaned_page(project, p.page_number, img, {})
         return
 
     for n, (idx, p, img) in enumerate(todo):
@@ -1414,7 +1506,7 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
                     progress_callback=_cb,
                 )
             images[idx] = current
-            _save_page_jpg(project, p.page_number, current, subdir="cleaned")
+            _save_cleaned_page(project, p.page_number, current, _page_stamp(p))
             ctx.log(f"Page {p.page_number}: cleaned OK in "
                     f"{time.perf_counter() - t0:.1f}s → cleaned/page-{p.page_number}.jpg")
         except JobCancelled:
@@ -1426,17 +1518,15 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
             tight = dataclasses.replace(
                 config.inpaint, padding_x=0, padding_y=0)
             draw = ImageDraw.Draw(images[idx])
-            for k, b in pages_map.get(p.page_number, []):
-                if not b.is_sfx and (translations.get(k, "").strip()
-                                     or final_output or include_empty):
-                    erase_region(draw, b.x1, b.y1, b.x2, b.y2,
-                                 image=images[idx], text_boxes=b.text_boxes,
-                                 inpaint_config=tight)
+            for _k, b in _erase_blocks(p):
+                erase_region(draw, b.x1, b.y1, b.x2, b.y2,
+                             image=images[idx], text_boxes=b.text_boxes,
+                             inpaint_config=tight)
             for mr in mask_regions.get(p.page_number, []):
                 erase_region(draw, mr["x1"], mr["y1"], mr["x2"], mr["y2"],
                              image=images[idx], text_boxes=mr["text_boxes"],
                              inpaint_config=tight)
-            _save_page_jpg(project, p.page_number, images[idx], subdir="cleaned")
+            _save_cleaned_page(project, p.page_number, images[idx], _page_stamp(p))
         ctx.progress(p_start + (p_end - p_start) * (n + 1) / len(todo),
                      f"Cleaned {n + 1}/{len(todo)}")
 
@@ -1669,7 +1759,8 @@ def run_render_text(ctx: JobContext) -> dict:
     for p in pages:
         cleaned_path = (media_root / "projects" / str(project.id)
                         / "cleaned" / f"page-{p.page_number}.jpg")
-        if cleaned_path.exists():
+        has_cleaned = cleaned_path.exists()
+        if has_cleaned:
             img = Image.open(cleaned_path).copy()
         else:
             # No cleaned version yet — start from the source art.
@@ -1679,17 +1770,26 @@ def run_render_text(ctx: JobContext) -> dict:
                     raise RuntimeError(f"Page {p.page_number} image is missing and this project has no PDF to re-render from")
                 img = engine_render_page(project.pdf_file.path, p.page_number,
                                          config.ocr.dpi)
-        # Final output: erase every non-SFX block region before drawing.
-        # Translated blocks make room for the Persian text; blocks still
-        # untranslated (kept by a declined Clean) are emptied so no
-        # original text ships. The engine itself does not erase here
+        # Clean records what it erased in cleaned/page-N.json. Re-erasing a
+        # block that is already gone from this exact cleaned image repeated
+        # the whole inpaint pass (LaMa per complex region) and made render
+        # take minutes; only blocks whose stamp is missing or stale (edited
+        # translation / moved box / changed inpaint settings) are erased.
+        # Leftovers kept by a declined Clean have no stamp and are still
+        # emptied here. Without a cleaned image the full erase is the
+        # fallback. The engine itself does not erase here
         # (use_batch_inpaint=True below).
+        stamp = _read_clean_stamp(project, p.page_number) if has_cleaned else None
         draw = ImageDraw.Draw(img)
-        for _k, b in pages_map.get(p.page_number, []):
-            if not b.is_sfx:
-                erase_region(draw, b.x1, b.y1, b.x2, b.y2,
-                             image=img, text_boxes=b.text_boxes,
-                             inpaint_config=config.inpaint)
+        for k, b in pages_map.get(p.page_number, []):
+            if b.is_sfx:
+                continue
+            if stamp is not None and stamp.get(k) == _clean_stamp_fingerprint(
+                    b, translations.get(k, "").strip(), config):
+                continue
+            erase_region(draw, b.x1, b.y1, b.x2, b.y2,
+                         image=img, text_boxes=b.text_boxes,
+                         inpaint_config=config.inpaint)
         images.append(img)
 
     jp = _JobProgress(ctx, base=0.15, span=0.75)

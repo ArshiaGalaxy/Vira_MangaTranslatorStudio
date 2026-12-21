@@ -311,9 +311,42 @@ def _load_font(font_path: str | None, size: int) -> ImageFont.FreeTypeFont | Ima
     return font
 
 
+def _raqm_available() -> bool:
+    """Does this Pillow build support complex text layout (Raqm)?"""
+    try:
+        from PIL import features
+        return bool(features.check("raqm"))
+    except Exception:
+        return False
+
+
 def _reshape_persian(text: str) -> str:
-    """Apply Arabic reshaping and BiDi for Persian text."""
-    return text
+    """Shape + reorder Persian text for drawing when Raqm is unavailable.
+
+    With Raqm, Pillow does shaping and bidi itself, so logical text passes
+    through unchanged (pre-shaping it would double-process it). Without Raqm
+    (a broken/partial Pillow install, no harfbuzz), arabic_reshaper +
+    python-bidi produce the same visual result so every machine renders
+    identically instead of showing disconnected, reversed letters.
+    """
+    if not text or _raqm_available():
+        return text
+    try:
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+        return get_display(arabic_reshaper.reshape(text))
+    except Exception as exc:
+        logger.warning("RTL shaping fallback failed: %s", exc)
+        return text
+
+
+def _reshape_for_draw(text: str) -> str:
+    """Shape each line independently.
+
+    get_display on a multi-line block would reorder the lines themselves (the
+    last logical line would render first), so lines are shaped one by one.
+    """
+    return "\n".join(_reshape_persian(line) for line in text.split("\n"))
 
 
 def _wrap_text(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
@@ -767,14 +800,17 @@ def text_layout(
         else int(font_config.size_max * size_factor),
     )
     font, lines, fs = fit_font_size(
-        _reshape_persian(text), fp, box_w, box_h,
+        text, fp, box_w, box_h,
         effective_max, font_config.size_min,
     )
     spacing = max(8, fs // 3)
     joined = "\n".join(lines)
     align = _normalize_alignment(alignment)
+    # Measure what will actually be drawn: without Raqm the manual fallback
+    # changes the visual width, and the alignment anchors must match the ink.
+    measured = _reshape_for_draw(joined)
     bbox = _MEASURE_DRAW.multiline_textbbox(
-        (0, 0), joined, font=font, spacing=spacing,
+        (0, 0), measured, font=font, spacing=spacing,
         align={"left": "left", "right": "right", "center": "center"}[align],
     )
     return dict(font=font, font_path=fp, font_size=fs, lines=lines,
@@ -870,11 +906,12 @@ def draw_persian(
         return image
 
     if orientation == "horizontal":
+        draw_text = _reshape_for_draw(joined)
         if sw > 0:
-            draw.multiline_text((sx, sy), joined, fill=text_color, font=font,
+            draw.multiline_text((sx, sy), draw_text, fill=text_color, font=font,
                 stroke_width=sw, stroke_fill=stroke_fill, spacing=spacing, align=align)
         else:
-            draw.multiline_text((sx, sy), joined, fill=text_color, font=font,
+            draw.multiline_text((sx, sy), draw_text, fill=text_color, font=font,
                             spacing=spacing, align=align)
     else:
         # Vertical text: render on a transparent layer and rotate clockwise.
@@ -885,11 +922,12 @@ def draw_persian(
         ldraw = ImageDraw.Draw(layer)
         lx = isw
         ly = isw
+        draw_text = _reshape_for_draw(joined)
         if isw > 0:
-            ldraw.multiline_text((lx, ly), joined, fill=text_color, font=font,
+            ldraw.multiline_text((lx, ly), draw_text, fill=text_color, font=font,
                 stroke_width=isw, stroke_fill=stroke_fill, spacing=spacing, align=align)
         else:
-            ldraw.multiline_text((lx, ly), joined, fill=text_color, font=font,
+            ldraw.multiline_text((lx, ly), draw_text, fill=text_color, font=font,
                                  spacing=spacing, align=align)
         layer = layer.rotate(-90, expand=True)
         rx = x1 + max(0, (box_w - layer.width) // 2)

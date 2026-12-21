@@ -89,6 +89,8 @@ def delete_page(page):
         def cleanup():
             for folder in ("sources", "pages", "cleaned", "rendered"):
                 (root_for(project) / folder / f"page-{number}.jpg").unlink(missing_ok=True)
+            # The Clean stamp describes this page's cleaned JPG; drop it too.
+            (root_for(project) / "cleaned" / f"page-{number}.json").unlink(missing_ok=True)
             # Archival originals keep their source extension — clear any of them.
             originals_dir = root_for(project) / "sources_original"
             for ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
@@ -175,6 +177,10 @@ def _shift_pages(project, pos, count):
                 dest = root / folder / f"page-{number + count}.jpg"
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 src.replace(dest)
+        # The Clean stamp is an attachment of cleaned/page-N.jpg.
+        stamp = root / "cleaned" / f"page-{number}.json"
+        if stamp.is_file():
+            stamp.replace(root / "cleaned" / f"page-{number + count}.json")
         originals = root / "sources_original"
         if originals.is_dir():
             for src in originals.glob(f"page-{number}.*"):
@@ -396,6 +402,7 @@ def crop_page(project, number, x1, y1, x2, y2):
         # Derivatives no longer match — Clean/Render rebuild them.
         for folder in ("cleaned", "rendered"):
             (root / folder / f"page-{number}.jpg").unlink(missing_ok=True)
+        (root / "cleaned" / f"page-{number}.json").unlink(missing_ok=True)
 
         kept_blocks = removed_blocks = 0
         for block in project.blocks.filter(page=page):

@@ -102,6 +102,25 @@ class CleanIncludeEmptyTests(TestCase):
         regions = [(r["x1"], r["y1"], r["x2"], r["y2"]) for r in self.captured]
         self.assertIn((blk.x1, blk.y1, blk.x2, blk.y2), regions)
 
+    def test_clean_stamp_records_erased_blocks(self):
+        # Render uses this stamp to skip re-inpainting already-cleaned blocks.
+        blk = self._block(original_text="こんにちは", translation="سلام")
+
+        self._run(include_empty=False)
+
+        stamp = services._read_clean_stamp(self.project, 1)
+        self.assertIsNotNone(stamp)
+        self.assertIn(blk.key, stamp)
+
+    def test_clean_stamp_omits_kept_untranslated_blocks(self):
+        blk = self._block(original_text="こんにちは")
+
+        self._run(include_empty=False)
+
+        stamp = services._read_clean_stamp(self.project, 1)
+        self.assertIsNotNone(stamp)
+        self.assertNotIn(blk.key, stamp)
+
     def test_blocks_pass_carries_no_padding_beyond_the_visible_mask(self):
         # Mask mode shows the text_boxes polygons + the block bbox exactly;
         # Clean must not erase a padded area beyond that.
@@ -265,6 +284,40 @@ class CleanViewIncludeEmptyTests(TestCase):
         self.assertIs(submit.call_args.args[2]["include_empty"], False)
 
 
+class CleanStampPageShiftTests(TestCase):
+    """The Clean stamp travels with cleaned/page-N.jpg when pages shift."""
+
+    def setUp(self):
+        self._media = tempfile.TemporaryDirectory()
+        self._override = override_settings(MEDIA_ROOT=self._media.name)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(self._media.cleanup)
+        self.project = Project.objects.create(name="P")
+        for number in (1, 2):
+            Page.objects.create(project=self.project, page_number=number,
+                                width=10, height=10)
+        self.cleaned = (Path(self._media.name) / "projects"
+                        / str(self.project.id) / "cleaned")
+        self.cleaned.mkdir(parents=True)
+        for number in (1, 2):
+            (self.cleaned / f"page-{number}.jpg").write_bytes(b"jpg")
+            (self.cleaned / f"page-{number}.json").write_text(
+                f"stamp-{number}", encoding="utf-8")
+
+    def test_shift_moves_each_stamp_with_its_cleaned_image(self):
+        from .page_sources import _shift_pages
+
+        _shift_pages(self.project, pos=1, count=1)
+
+        self.assertFalse((self.cleaned / "page-1.jpg").exists())
+        self.assertFalse((self.cleaned / "page-1.json").exists())
+        self.assertEqual((self.cleaned / "page-2.json").read_text("utf-8"),
+                         "stamp-1")
+        self.assertEqual((self.cleaned / "page-3.json").read_text("utf-8"),
+                         "stamp-2")
+
+
 class RenderErasesKeptOriginalsTests(TestCase):
     """Render erases originals kept by a declined Clean before drawing.
 
@@ -338,6 +391,71 @@ class RenderErasesKeptOriginalsTests(TestCase):
         path = self._dir / "rendered" / "page-1.jpg"
         with Image.open(path) as im:
             return im.convert("RGB").getpixel(xy)
+
+    def _stamp_translated(self, translation="سلام"):
+        eb = self.project.blocks.get(key="p1_t").to_engine_block()
+        cfg = services._get_config(self.project)
+        fp = services._clean_stamp_fingerprint(eb, translation, cfg)
+        services._write_clean_stamp(self.project, 1, {"p1_t": fp})
+
+    def test_render_skips_blocks_clean_already_erased(self):
+        # The stamp proves this exact block is gone from the cleaned image;
+        # re-inpainting it was the 1.0.4 render slowdown (LaMa per region).
+        self._stamp_translated()
+
+        calls = self._run_render()
+
+        self.assertNotIn(self.T, calls)  # already erased by Clean
+        self.assertIn(self.U, calls)     # kept original: still erased
+
+    def test_render_re_erases_when_translation_changed_after_clean(self):
+        # Translated after Clean: the cleaned image still has the original
+        # glyphs, so the stale stamp must not skip the erase.
+        self._stamp_translated(translation="ترجمهٔ قدیمی")
+
+        calls = self._run_render()
+
+        self.assertIn(self.T, calls)
+
+    def test_render_without_stamp_keeps_the_safe_full_erase(self):
+        # Old cleaned images (pre-stamp) behave exactly as before.
+        calls = self._run_render()
+
+        self.assertIn(self.T, calls)
+        self.assertIn(self.U, calls)
+
+    def test_render_ignores_a_corrupt_stamp(self):
+        services._clean_stamp_path(self.project, 1).write_text(
+            "{not json", encoding="utf-8")
+
+        calls = self._run_render()
+
+        self.assertIn(self.T, calls)
+        self.assertIn(self.U, calls)
+
+    def test_render_re_erases_when_box_moved_after_clean(self):
+        self._stamp_translated()
+        blk = self.project.blocks.get(key="p1_t")
+        blk.x1 += 5
+        blk.save(update_fields=["x1"])
+
+        calls = self._run_render()
+
+        self.assertTrue(any(c[0] == self.T[0] + 5 for c in calls), calls)
+
+    def test_render_after_a_real_clean_skips_the_erase(self):
+        # End-to-end: Clean writes the stamp for the translated block; the
+        # Render right after it must not inpaint that block again.
+        job = Job.objects.create(project=self.project, kind=Job.Kind.CLEAN,
+                                 params={})
+        with patch("comic_translator.inpaint.inpaint_batch",
+                   side_effect=lambda image, regions, **kw: image):
+            services.run_clean(JobContext(job))
+
+        calls = self._run_render()
+
+        self.assertNotIn(self.T, calls)
+        self.assertIn(self.U, calls)
 
     def test_render_erases_kept_originals_before_drawing(self):
         calls = self._run_render()

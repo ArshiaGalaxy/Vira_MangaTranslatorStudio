@@ -148,6 +148,54 @@ pub fn ensure_python_env(state: &SharedState, roots: &Roots) -> Result<(), Strin
 /// Core of [`ensure_python_env`] with the emitter injected so the
 /// marker/patch ordering is testable without a Tauri `AppHandle`.
 fn ensure_python_env_with(roots: &Roots, emit: &dyn Fn(&Event)) -> Result<(), String> {
+    ensure_python_env_impl(roots, emit, &core_probe)
+}
+
+/// Result of the one-shot environment probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CoreProbe {
+    Ok,
+    /// Pillow cannot shape RTL text (Raqm missing): Persian renders as
+    /// disconnected, reversed letters.
+    ShapingMissing,
+    /// The Django stack itself cannot be imported; carries the output.
+    BackendBroken(String),
+}
+
+/// Probe signature: can `py` run the backend from the prepared
+/// `site-packages` (cwd = payload, env = install env)?
+type Probe = dyn Fn(&Path, &Path, &[(String, String)]) -> CoreProbe;
+
+/// One interpreter run that checks both things the backend needs:
+/// - the Django stack imports (`django.apps` is the canary: manage.py's
+///   "Couldn't import Django" comes from django/core/management importing it),
+/// - Pillow can shape RTL text (Raqm), else Persian is drawn as disconnected,
+///   reversed letters.
+fn core_probe(py: &Path, cwd: &Path, env: &[(String, String)]) -> CoreProbe {
+    // Exit code 3 is reserved for "Django imports, but text shaping is
+    // missing" so the caller can repair the right piece.
+    const SCRIPT: &str = "import sys\n\
+        import django.apps, rest_framework, corsheaders\n\
+        try:\n\
+        \x20   from PIL import features\n\
+        \x20   ok = features.check('raqm')\n\
+        except Exception:\n\
+        \x20   ok = False\n\
+        sys.exit(0 if ok else 3)";
+    let out = match proc::run_oneshot(py, &["-c", SCRIPT], cwd, env, "core-probe") {
+        Ok(out) => out,
+        Err(e) => {
+            return CoreProbe::BackendBroken(format!("could not run the bundled Python: {e}"))
+        }
+    };
+    match out.status.code() {
+        Some(0) => CoreProbe::Ok,
+        Some(3) => CoreProbe::ShapingMissing,
+        _ => CoreProbe::BackendBroken(tail(&out, 800)),
+    }
+}
+
+fn ensure_python_env_impl(roots: &Roots, emit: &dyn Fn(&Event), probe: &Probe) -> Result<(), String> {
     let sp = &roots.site_packages;
     std::fs::create_dir_all(sp).map_err(|e| format!("cannot create {}: {e}", sp.display()))?;
 
@@ -165,12 +213,28 @@ fn ensure_python_env_with(roots: &Roots, emit: &dyn Fn(&Event)) -> Result<(), St
     )
     .map_err(|e| format!("cannot patch python runtime paths: {e}"))?;
 
+    let env: Vec<(String, String)> = vec![
+        ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
+        ("PYTHONNOUSERSITE".into(), "1".into()),
+    ];
+
     let marker = sp.join(MARKER_CORE);
     // Marker records which backend dir expectation it was prepared for.
     let prepared_for = backend_dir(roots).display().to_string();
     if marker_current(&marker, &prepared_for) {
-        emit(&Event::new(Stage::PythonEnv, "Python environment already prepared — reusing"));
-        return Ok(());
+        match probe(&py, roots.payload.as_path(), &env) {
+            CoreProbe::Ok => {
+                emit(&Event::new(Stage::PythonEnv, "Python environment already prepared — reusing"));
+                return Ok(());
+            }
+            broken => {
+                // The marker only proves one install finished; it says
+                // nothing about the tree still being intact. Drop it so the
+                // reinstall below retries instead of trusting a broken env.
+                append_log_line(&format!("core env probe failed ({broken:?}) - reinstalling"));
+                let _ = std::fs::remove_file(&marker);
+            }
+        }
     }
 
     let wheels = wheels_dir(roots);
@@ -185,10 +249,6 @@ fn ensure_python_env_with(roots: &Roots, emit: &dyn Fn(&Event)) -> Result<(), St
     if !getpip.is_file() {
         return Err(format!("Bundled get-pip.py missing: {}", getpip.display()));
     }
-    let env: Vec<(String, String)> = vec![
-        ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
-        ("PYTHONNOUSERSITE".into(), "1".into()),
-    ];
     let out = proc::run_oneshot(
         &py,
         &[
@@ -235,6 +295,84 @@ fn ensure_python_env_with(roots: &Roots, emit: &dyn Fn(&Event)) -> Result<(), St
             tail(&out, 2000)
         ));
     }
+
+    // 3) Verify, then repair. --upgrade never rewrites a package whose
+    // version is already satisfied, so a half-installed Django (dist-info
+    // present, files missing) survives step 2 untouched. Force-reinstall the
+    // backend's own stack in that case: it is small, offline, and its
+    // dependency closure (asgiref/sqlparse/tzdata) cannot disturb the AI
+    // packages (numpy & co.). --upgrade is required *in addition* to
+    // --force-reinstall: with --target, pip refuses to replace existing
+    // directories without it and only prints "already exists" warnings.
+    let mut verdict = probe(&py, roots.payload.as_path(), &env);
+    if matches!(verdict, CoreProbe::BackendBroken(_)) {
+        append_log_line(&format!("core env probe failed after install ({verdict:?}) - force-reinstalling the backend stack"));
+        emit(&Event::new(Stage::PythonEnv, "Repairing Python libraries"));
+        let out = proc::run_oneshot(
+            &py,
+            &[
+                "-m", "pip", "install", "--no-index",
+                "--find-links", wheels.to_string_lossy().as_ref(),
+                "--target", sp.to_string_lossy().as_ref(),
+                "--force-reinstall", "--upgrade",
+                "--no-warn-script-location", "--no-compile",
+                "--progress-bar", "off",
+                "django", "djangorestframework", "django-cors-headers",
+            ],
+            roots.payload.as_path(),
+            &env,
+            "pip-core-repair",
+        )
+        .map_err(|e| format!("pip repair failed to start: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("Dependency repair failed:\n{}", tail(&out, 2000)));
+        }
+        verdict = probe(&py, roots.payload.as_path(), &env);
+    }
+    if matches!(verdict, CoreProbe::ShapingMissing) {
+        // The installed Pillow cannot shape RTL text (mixed/partial files).
+        // Reinstall the newest consistent wheel we have: the AI cache may
+        // hold a newer Pillow than the core pin, and the AI stack expects it.
+        append_log_line("text shaping unavailable - force-reinstalling Pillow");
+        emit(&Event::new(Stage::PythonEnv, "Repairing text shaping"));
+        let ai_wheels = roots.vira_home.join("ai-cache").join("wheels");
+        let mut links = vec![wheels.clone()];
+        if ai_wheels.is_dir() {
+            links.push(ai_wheels);
+        }
+        let mut args: Vec<String> = vec![
+            "-m".into(), "pip".into(), "install".into(), "--no-index".into(),
+        ];
+        for dir in &links {
+            args.push("--find-links".into());
+            args.push(dir.to_string_lossy().into_owned());
+        }
+        args.push("--target".into());
+        args.push(sp.to_string_lossy().into_owned());
+        for a in [
+            "--force-reinstall", "--upgrade", "--no-warn-script-location",
+            "--no-compile", "--progress-bar", "off", "Pillow",
+        ] {
+            args.push(a.into());
+        }
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = proc::run_oneshot(&py, &arg_refs, roots.payload.as_path(), &env, "pip-pillow-repair")
+            .map_err(|e| format!("Pillow repair failed to start: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("Text shaping repair failed:\n{}", tail(&out, 2000)));
+        }
+        verdict = probe(&py, roots.payload.as_path(), &env);
+    }
+    match &verdict {
+        CoreProbe::Ok => {}
+        CoreProbe::ShapingMissing => {
+            return Err("Pillow still cannot shape RTL text (Raqm support missing) after reinstalling it".into())
+        }
+        CoreProbe::BackendBroken(e) => {
+            return Err(format!("Django still cannot be imported after reinstalling the core packages:\n{e}"))
+        }
+    }
+
     std::fs::write(&marker, &prepared_for).map_err(|e| format!("cannot write marker: {e}"))?;
     append_log_line("core python env installed offline from bundled wheels");
     emit(&Event::new(Stage::PythonEnv, "Python environment ready"));
@@ -624,6 +762,12 @@ mod tests {
         assert!(ai_installed_in(&sp, &payload, &models));
     }
 
+    /// The real probe is a child process; inject it so the marker logic is
+    /// testable without a bundled runtime.
+    fn probe_ok(_py: &Path, _cwd: &Path, _env: &[(String, String)]) -> CoreProbe {
+        CoreProbe::Ok
+    }
+
     #[test]
     fn current_marker_still_repatches_pth() {
         // A reinstall restores the pristine python310._pth (only
@@ -654,7 +798,7 @@ mod tests {
             site_packages: sp,
         };
 
-        ensure_python_env_with(&roots, &|_ev| {}).expect("marker path must succeed");
+        ensure_python_env_impl(&roots, &|_ev| {}, &probe_ok).expect("marker path must succeed");
 
         let pth = fs::read_to_string(root.join("payload/runtimes/python/python310._pth")).unwrap();
         assert!(
@@ -662,5 +806,81 @@ mod tests {
             "python310._pth must list Lib\\site-packages even when the marker is current, got:\n{pth}"
         );
         assert!(pth.contains("import site"), "_pth must enable site, got:\n{pth}");
+    }
+
+    #[test]
+    fn a_current_marker_with_broken_imports_is_discarded() {
+        // The marker only records that an install completed once; it proves
+        // nothing about the tree still being intact. A half-wiped
+        // site-packages keeps Django's dist-info while django.apps is gone,
+        // and pip --upgrade refuses to rewrite an already-satisfied version,
+        // so trusting the marker leaves migrate dying with "Couldn't import
+        // Django" on every launch. The probe must invalidate it.
+        let root = tmp("marker-broken");
+        let payload = root.join("payload");
+        let py_dir = payload.join("runtimes").join("python");
+        fs::create_dir_all(&py_dir).unwrap();
+        fs::write(py_dir.join("python.exe"), b"stub").unwrap();
+        fs::write(py_dir.join("python310._pth"), "python310.zip\n.\n#import site\n").unwrap();
+        fs::create_dir_all(payload.join("backend")).unwrap();
+
+        let sp = root.join("site-packages");
+        fs::create_dir_all(&sp).unwrap();
+        let prepared_for = payload.join("backend").display().to_string();
+        fs::write(sp.join(MARKER_CORE), &prepared_for).unwrap();
+
+        let roots = Roots {
+            payload,
+            data: root.join("data"),
+            vira_home: root.join("home"),
+            logs: root.join("logs"),
+            site_packages: sp.clone(),
+        };
+
+        let broken = |_: &Path, _: &Path, _: &[(String, String)]| {
+            CoreProbe::BackendBroken("No module named 'django.apps'".to_string())
+        };
+        let res = ensure_python_env_impl(&roots, &|_ev| {}, &broken);
+
+        assert!(!res.is_ok(), "a broken environment must not report success");
+        assert!(
+            !sp.join(MARKER_CORE).exists(),
+            "the stale marker must be removed so the next launch retries the install"
+        );
+    }
+
+    #[test]
+    fn a_marker_without_text_shaping_is_discarded() {
+        // Pillow without Raqm draws Persian as disconnected letters; the
+        // marker says nothing about that, so it must not be reused.
+        let root = tmp("marker-no-raqm");
+        let payload = root.join("payload");
+        let py_dir = payload.join("runtimes").join("python");
+        fs::create_dir_all(&py_dir).unwrap();
+        fs::write(py_dir.join("python.exe"), b"stub").unwrap();
+        fs::write(py_dir.join("python310._pth"), "python310.zip\n.\n#import site\n").unwrap();
+        fs::create_dir_all(payload.join("backend")).unwrap();
+
+        let sp = root.join("site-packages");
+        fs::create_dir_all(&sp).unwrap();
+        let prepared_for = payload.join("backend").display().to_string();
+        fs::write(sp.join(MARKER_CORE), &prepared_for).unwrap();
+
+        let roots = Roots {
+            payload,
+            data: root.join("data"),
+            vira_home: root.join("home"),
+            logs: root.join("logs"),
+            site_packages: sp.clone(),
+        };
+
+        let no_shaping = |_: &Path, _: &Path, _: &[(String, String)]| CoreProbe::ShapingMissing;
+        let res = ensure_python_env_impl(&roots, &|_ev| {}, &no_shaping);
+
+        assert!(!res.is_ok(), "an environment that cannot shape RTL text must not report success");
+        assert!(
+            !sp.join(MARKER_CORE).exists(),
+            "the marker must be removed so the next launch retries the install"
+        );
     }
 }
