@@ -32,6 +32,20 @@ if errorlevel 1 (
 )
 
 echo.
+echo Downloading PP-OCRv6 OCR models and LaMa inpainting model...
+if not exist "%LOCALAPPDATA%\Vira Translator Studio\models" mkdir "%LOCALAPPDATA%\Vira Translator Studio\models"
+"backend\.venv\Scripts\python.exe" "desktop\scripts\ai_fetch.py" --assets "backend\requirements-ai-assets.txt" --asset-dest "%LOCALAPPDATA%\Vira Translator Studio\models" > "%TEMP%\vira-ai-fetch.log" 2>&1
+if errorlevel 1 (
+    type "%TEMP%\vira-ai-fetch.log"
+    echo.
+    echo [X] AI model download failed.
+    echo Check your internet connection and run install-ai.bat again.
+    echo Already-downloaded files are kept and will resume.
+    pause
+    exit /b 1
+)
+
+echo.
 echo Preparing the PP-OCRv6 OCR models and verifying the engine...
 "backend\.venv\Scripts\python.exe" "backend\ai_warmup.py"
 if errorlevel 1 (

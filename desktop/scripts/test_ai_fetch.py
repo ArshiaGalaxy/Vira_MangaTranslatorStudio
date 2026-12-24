@@ -337,3 +337,26 @@ class SubpathAssetTests(unittest.TestCase):
                 size = ai_fetch.fetch_one(self._item(tmp), tmp, self._prog(), [0])
             self.assertEqual(size, len(self.BODY))
             self.assertEqual(target.read_bytes(), self.BODY)
+
+
+class InstallAiBatTests(unittest.TestCase):
+    """install-ai.bat is the Windows source-install path. It must fetch the
+    model assets (OCR + LaMa) before ai_warmup.py verifies them, otherwise the
+    user sees 'CHECK models FAIL models dir not found' and Extract fails."""
+
+    def test_bat_fetches_model_assets_before_warmup(self):
+        root = Path(__file__).resolve().parents[2]
+        bat = (root / "install-ai.bat").read_text(encoding="utf-8", errors="replace")
+        fetch_pos = bat.find("ai_fetch.py")
+        assets_pos = bat.find("requirements-ai-assets.txt")
+        asset_dest_pos = bat.find("--asset-dest")
+        warmup_pos = bat.find("ai_warmup.py")
+        self.assertGreaterEqual(fetch_pos, 0, "install-ai.bat never runs ai_fetch.py")
+        self.assertGreater(assets_pos, 0, "install-ai.bat never passes requirements-ai-assets.txt")
+        self.assertGreater(asset_dest_pos, 0, "install-ai.bat never passes --asset-dest")
+        self.assertGreater(warmup_pos, 0, "install-ai.bat never runs ai_warmup.py")
+        self.assertLess(fetch_pos, warmup_pos, "model assets must be fetched before warmup")
+        dest_cmd = bat[asset_dest_pos:asset_dest_pos + 200]
+        self.assertIn(r"Vira Translator Studio\models", dest_cmd)
+        fetch_block = bat[fetch_pos:warmup_pos].lower()
+        self.assertIn("errorlevel 1", fetch_block, "a failed model download must abort the bat")
