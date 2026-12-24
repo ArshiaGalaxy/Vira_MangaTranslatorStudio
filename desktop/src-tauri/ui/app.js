@@ -220,7 +220,10 @@ async function init() {
       markStage(s, null);
     });
     const ocrRow = stageRows().ocrhealth;
-    if (ocrRow) ocrRow.lastChild.textContent = "OCR engine: checking…";
+    if (ocrRow) {
+      markStage("ocrhealth", "active");
+      ocrRow.lastChild.textContent = "OCR engine: checking…";
+    }
     lastProgress = 0;
     lastFileSample = null;
     setProgress(0);
@@ -379,7 +382,11 @@ function handleMessage(payload) {
       if (li) {
         li.dataset.final = "1"; // "ready" must not overwrite this verdict
         li.classList.remove("active", "done", "error");
+        // The first event ("Checking the OCR engine…") carries no reason:
+        // that is a pending state, not a failure. Show the same amber dot as
+        // every other in-progress row instead of flashing red.
         if (payload.reason === "ok") li.classList.add("done");
+        else if (!payload.reason) li.classList.add("active");
         else if (payload.reason !== "not_installed") li.classList.add("error");
         if (message) li.lastChild.textContent = message;
       }
@@ -453,7 +460,11 @@ function handleMessage(payload) {
         // The OCR checklist row was painted before this install: re-check it
         // now instead of leaving a stale red line.
         const ocrRow = stageRows().ocrhealth;
-        if (ocrRow) ocrRow.lastChild.textContent = "OCR engine: re-checking…";
+        if (ocrRow) {
+          ocrRow.dataset.final = "1";
+          markStage("ocrhealth", "active");
+          ocrRow.lastChild.textContent = "OCR engine: re-checking…";
+        }
         const tauri = window.__TAURI__;
         if (tauri) tauri.core.invoke("check_ocr_health").catch(() => {});
       }

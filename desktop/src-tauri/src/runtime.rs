@@ -155,10 +155,15 @@ fn ensure_python_env_with(roots: &Roots, emit: &dyn Fn(&Event)) -> Result<(), St
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CoreProbe {
     Ok,
-    /// Pillow cannot shape RTL text (Raqm missing): Persian renders as
-    /// disconnected, reversed letters.
+    /// Pillow imports fine but has no Raqm text shaping. NOT fatal: the
+    /// renderer falls back to arabic_reshaper + bidi so Persian still renders
+    /// joined and in the right order.
     ShapingMissing,
-    /// The Django stack itself cannot be imported; carries the output.
+    /// Pillow itself cannot be imported (broken/partial install or missing
+    /// native DLL); carries the output.
+    PillowBroken(String),
+    /// A core backend library (Django stack, numpy/cv2/PyMuPDF/...) cannot be
+    /// imported; carries the output.
     BackendBroken(String),
 }
 
@@ -166,21 +171,37 @@ enum CoreProbe {
 /// `site-packages` (cwd = payload, env = install env)?
 type Probe = dyn Fn(&Path, &Path, &[(String, String)]) -> CoreProbe;
 
-/// One interpreter run that checks both things the backend needs:
-/// - the Django stack imports (`django.apps` is the canary: manage.py's
-///   "Couldn't import Django" comes from django/core/management importing it),
-/// - Pillow can shape RTL text (Raqm), else Persian is drawn as disconnected,
-///   reversed letters.
+/// One interpreter run that checks everything the backend needs from the core
+/// dependency set:
+/// - the Django stack and every other core library import (numpy, OpenCV,
+///   PyMuPDF, psd-tools, bidi, arabic_reshaper, dotenv, requests),
+/// - Pillow loads and can actually draw,
+/// - Pillow can shape RTL text (Raqm); when it cannot, the renderer falls
+///   back to arabic_reshaper + bidi, so that is reported separately and is
+///   not fatal.
 fn core_probe(py: &Path, cwd: &Path, env: &[(String, String)]) -> CoreProbe {
-    // Exit code 3 is reserved for "Django imports, but text shaping is
-    // missing" so the caller can repair the right piece.
-    const SCRIPT: &str = "import sys\n\
-        import django.apps, rest_framework, corsheaders\n\
+    // Exit codes: 0 = all good; 3 = imports work but Raqm shaping is missing
+    // (fallback handles RTL); 4 = Pillow itself cannot be imported/drawn;
+    // 5 = another core library cannot be imported. Digits 3 and 4 stay
+    // separate so a broken Pillow is not misreported as "Raqm missing".
+    const SCRIPT: &str = "import sys, traceback\n\
         try:\n\
-        \x20   from PIL import features\n\
-        \x20   ok = features.check('raqm')\n\
+        \x20   import django.apps, rest_framework, corsheaders\n\
+        \x20   import numpy, cv2, pymupdf, psd_tools, bidi, arabic_reshaper, dotenv, requests\n\
         except Exception:\n\
-        \x20   ok = False\n\
+        \x20   traceback.print_exc()\n\
+        \x20   sys.exit(5)\n\
+        try:\n\
+        \x20   from PIL import Image, ImageDraw, features\n\
+        \x20   ImageDraw.Draw(Image.new('RGB', (2, 2))).point((0, 0), fill=(0, 0, 0))\n\
+        except Exception:\n\
+        \x20   traceback.print_exc()\n\
+        \x20   sys.exit(4)\n\
+        ok = False\n\
+        try:\n\
+        \x20   ok = bool(features.check('raqm'))\n\
+        except Exception:\n\
+        \x20   traceback.print_exc()\n\
         sys.exit(0 if ok else 3)";
     let out = match proc::run_oneshot(py, &["-c", SCRIPT], cwd, env, "core-probe") {
         Ok(out) => out,
@@ -191,8 +212,77 @@ fn core_probe(py: &Path, cwd: &Path, env: &[(String, String)]) -> CoreProbe {
     match out.status.code() {
         Some(0) => CoreProbe::Ok,
         Some(3) => CoreProbe::ShapingMissing,
+        Some(4) => CoreProbe::PillowBroken(tail(&out, 800)),
         _ => CoreProbe::BackendBroken(tail(&out, 800)),
     }
+}
+
+/// Remove every trace of the Pillow distribution before a clean reinstall.
+///
+/// `pip --target` never uninstalls an older copy: it overwrites files in
+/// place and leaves old dist-info folders (and any files the newer build no
+/// longer ships) behind. That is how an environment ends up with mixed
+/// Pillow files that cannot load or report Raqm. Clearing `PIL` + all
+/// `pillow-*.dist-info` entries makes the next offline wheel install
+/// deterministic.
+fn purge_pillow(sp: &Path) {
+    for name in ["PIL", "pillow.libs", "Pillow.libs"] {
+        let dir = sp.join(name);
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(sp) else {
+        return;
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        let low = name.to_ascii_lowercase();
+        if low.starts_with("pillow-") && low.ends_with(".dist-info") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Force-reinstall Pillow from the newest wheel we have offline. The AI
+/// cache may hold a newer Pillow than the core pin and the AI stack expects
+/// it, so its wheels directory is added when present.
+fn reinstall_pillow(
+    py: &Path,
+    roots: &Roots,
+    sp: &Path,
+    env: &[(String, String)],
+) -> Result<(), String> {
+    let wheels = wheels_dir(roots);
+    let ai_wheels = roots.vira_home.join("ai-cache").join("wheels");
+    let mut links = vec![wheels];
+    if ai_wheels.is_dir() {
+        links.push(ai_wheels);
+    }
+    let mut args: Vec<String> = vec![
+        "-m".into(), "pip".into(), "install".into(), "--no-index".into(),
+    ];
+    for dir in &links {
+        args.push("--find-links".into());
+        args.push(dir.to_string_lossy().into_owned());
+    }
+    args.push("--target".into());
+    args.push(sp.to_string_lossy().into_owned());
+    for a in [
+        "--force-reinstall", "--upgrade", "--no-warn-script-location",
+        "--no-compile", "--progress-bar", "off", "Pillow",
+    ] {
+        args.push(a.into());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = proc::run_oneshot(py, &arg_refs, roots.payload.as_path(), env, "pip-pillow-repair")
+        .map_err(|e| format!("Pillow repair failed to start: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("Text shaping repair failed:\n{}", tail(&out, 2000)));
+    }
+    Ok(())
 }
 
 fn ensure_python_env_impl(roots: &Roots, emit: &dyn Fn(&Event), probe: &Probe) -> Result<(), String> {
@@ -225,6 +315,20 @@ fn ensure_python_env_impl(roots: &Roots, emit: &dyn Fn(&Event), probe: &Probe) -
         match probe(&py, roots.payload.as_path(), &env) {
             CoreProbe::Ok => {
                 emit(&Event::new(Stage::PythonEnv, "Python environment already prepared — reusing"));
+                return Ok(());
+            }
+            CoreProbe::ShapingMissing => {
+                // Pillow works; only Raqm is absent. The renderer's built-in
+                // arabic_reshaper + bidi fallback handles RTL, so startup must
+                // never be blocked on this (the repair was already attempted
+                // before this marker was written).
+                append_log_line(
+                    "Pillow has no Raqm text shaping — using the arabic_reshaper/bidi fallback",
+                );
+                emit(&Event::new(
+                    Stage::PythonEnv,
+                    "Python environment ready — using RTL text-shaping fallback",
+                ));
                 return Ok(());
             }
             broken => {
@@ -329,47 +433,73 @@ fn ensure_python_env_impl(roots: &Roots, emit: &dyn Fn(&Event), probe: &Probe) -
         }
         verdict = probe(&py, roots.payload.as_path(), &env);
     }
-    if matches!(verdict, CoreProbe::ShapingMissing) {
-        // The installed Pillow cannot shape RTL text (mixed/partial files).
-        // Reinstall the newest consistent wheel we have: the AI cache may
-        // hold a newer Pillow than the core pin, and the AI stack expects it.
+    if matches!(verdict, CoreProbe::BackendBroken(_)) {
+        // The targeted Django repair was not enough: another core library
+        // (numpy, OpenCV, PyMuPDF, psd-tools, bidi, ...) is partial or
+        // missing. Force-reinstall the complete core requirement set from the
+        // bundled wheels so every broken piece is restored in one pass. The
+        // core pins are compatible with the AI stack (numpy 1.26 is inside
+        // paddleocr's >=1.24,<2.4 range), and AI-only packages are untouched.
+        append_log_line(&format!(
+            "core env probe still failing after Django repair ({verdict:?}) - force-reinstalling all core requirements"
+        ));
+        emit(&Event::new(Stage::PythonEnv, "Repairing Python libraries"));
+        let out = proc::run_oneshot(
+            &py,
+            &[
+                "-m", "pip", "install", "--no-index",
+                "--find-links", wheels.to_string_lossy().as_ref(),
+                "--target", sp.to_string_lossy().as_ref(),
+                "--force-reinstall", "--upgrade",
+                "--no-warn-script-location", "--no-compile",
+                "--progress-bar", "off",
+                "-r", req.to_string_lossy().as_ref(),
+            ],
+            roots.payload.as_path(),
+            &env,
+            "pip-core-repair-all",
+        )
+        .map_err(|e| format!("core library repair failed to start: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("Dependency repair failed:\n{}", tail(&out, 2000)));
+        }
+        verdict = probe(&py, roots.payload.as_path(), &env);
+    }
+    if matches!(verdict, CoreProbe::ShapingMissing | CoreProbe::PillowBroken(_)) {
+        // Pillow is partial/broken or lacks Raqm (mixed files from an older
+        // install). Reinstall the newest consistent wheel we have.
         append_log_line("text shaping unavailable - force-reinstalling Pillow");
         emit(&Event::new(Stage::PythonEnv, "Repairing text shaping"));
-        let ai_wheels = roots.vira_home.join("ai-cache").join("wheels");
-        let mut links = vec![wheels.clone()];
-        if ai_wheels.is_dir() {
-            links.push(ai_wheels);
-        }
-        let mut args: Vec<String> = vec![
-            "-m".into(), "pip".into(), "install".into(), "--no-index".into(),
-        ];
-        for dir in &links {
-            args.push("--find-links".into());
-            args.push(dir.to_string_lossy().into_owned());
-        }
-        args.push("--target".into());
-        args.push(sp.to_string_lossy().into_owned());
-        for a in [
-            "--force-reinstall", "--upgrade", "--no-warn-script-location",
-            "--no-compile", "--progress-bar", "off", "Pillow",
-        ] {
-            args.push(a.into());
-        }
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = proc::run_oneshot(&py, &arg_refs, roots.payload.as_path(), &env, "pip-pillow-repair")
-            .map_err(|e| format!("Pillow repair failed to start: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("Text shaping repair failed:\n{}", tail(&out, 2000)));
-        }
+        reinstall_pillow(&py, roots, sp, &env)?;
+        verdict = probe(&py, roots.payload.as_path(), &env);
+    }
+    if matches!(verdict, CoreProbe::ShapingMissing | CoreProbe::PillowBroken(_)) {
+        // Still unhealthy after an in-place reinstall: pip --target keeps old
+        // dist-info folders and stale files, so wipe every Pillow trace and
+        // install a clean copy before deciding the environment is broken.
+        append_log_line("Pillow still unhealthy after reinstall - clearing stale Pillow files and retrying");
+        purge_pillow(sp);
+        reinstall_pillow(&py, roots, sp, &env)?;
         verdict = probe(&py, roots.payload.as_path(), &env);
     }
     match &verdict {
         CoreProbe::Ok => {}
         CoreProbe::ShapingMissing => {
-            return Err("Pillow still cannot shape RTL text (Raqm support missing) after reinstalling it".into())
+            // Not fatal: the renderer shapes Persian itself (arabic_reshaper
+            // + python-bidi, both core deps) when Pillow lacks Raqm.
+            append_log_line(
+                "Pillow still has no Raqm text shaping after repair — using the arabic_reshaper/bidi fallback",
+            );
+            emit(&Event::new(
+                Stage::PythonEnv,
+                "Text shaping fallback enabled",
+            ));
+        }
+        CoreProbe::PillowBroken(e) => {
+            return Err(format!("Pillow could not be loaded after reinstalling it:\n{e}"))
         }
         CoreProbe::BackendBroken(e) => {
-            return Err(format!("Django still cannot be imported after reinstalling the core packages:\n{e}"))
+            return Err(format!("Core Python libraries still cannot be imported after reinstalling them:\n{e}"))
         }
     }
 
@@ -850,9 +980,10 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_without_text_shaping_is_discarded() {
-        // Pillow without Raqm draws Persian as disconnected letters; the
-        // marker says nothing about that, so it must not be reused.
+    fn a_marker_without_text_shaping_is_reused_with_fallback() {
+        // Pillow imports fine but lacks Raqm: the renderer falls back to
+        // arabic_reshaper + bidi, so this must NOT block startup or wipe a
+        // working environment (v1.0.5 trapped users here).
         let root = tmp("marker-no-raqm");
         let payload = root.join("payload");
         let py_dir = payload.join("runtimes").join("python");
@@ -877,10 +1008,69 @@ mod tests {
         let no_shaping = |_: &Path, _: &Path, _: &[(String, String)]| CoreProbe::ShapingMissing;
         let res = ensure_python_env_impl(&roots, &|_ev| {}, &no_shaping);
 
-        assert!(!res.is_ok(), "an environment that cannot shape RTL text must not report success");
+        assert!(res.is_ok(), "missing Raqm must use the fallback, not fail: {res:?}");
+        assert!(
+            sp.join(MARKER_CORE).exists(),
+            "the working environment marker must be kept"
+        );
+    }
+
+    #[test]
+    fn a_marker_with_unloadable_pillow_is_discarded() {
+        // A broken Pillow (native DLL missing) is not the same as missing
+        // Raqm: it must invalidate the marker and trigger the repair path.
+        let root = tmp("marker-pillow-broken");
+        let payload = root.join("payload");
+        let py_dir = payload.join("runtimes").join("python");
+        fs::create_dir_all(&py_dir).unwrap();
+        fs::write(py_dir.join("python.exe"), b"stub").unwrap();
+        fs::write(py_dir.join("python310._pth"), "python310.zip\n.\n#import site\n").unwrap();
+        fs::create_dir_all(payload.join("backend")).unwrap();
+
+        let sp = root.join("site-packages");
+        fs::create_dir_all(&sp).unwrap();
+        let prepared_for = payload.join("backend").display().to_string();
+        fs::write(sp.join(MARKER_CORE), &prepared_for).unwrap();
+
+        let roots = Roots {
+            payload,
+            data: root.join("data"),
+            vira_home: root.join("home"),
+            logs: root.join("logs"),
+            site_packages: sp.clone(),
+        };
+
+        let broken = |_: &Path, _: &Path, _: &[(String, String)]| {
+            CoreProbe::PillowBroken("DLL load failed: _imaging".to_string())
+        };
+        let res = ensure_python_env_impl(&roots, &|_ev| {}, &broken);
+
+        assert!(res.is_err(), "an unloadable Pillow must not report success");
         assert!(
             !sp.join(MARKER_CORE).exists(),
-            "the marker must be removed so the next launch retries the install"
+            "the stale marker must be removed so the next launch retries the install"
         );
+    }
+
+    #[test]
+    fn purging_pillow_removes_all_versions_and_keeps_neighbours() {
+        let root = tmp("purge-pillow");
+        let sp = root.join("sp");
+        fs::create_dir_all(sp.join("PIL")).unwrap();
+        fs::write(sp.join("PIL").join("__init__.py"), b"old").unwrap();
+        fs::create_dir_all(sp.join("pillow.libs")).unwrap();
+        fs::create_dir_all(sp.join("Pillow-9.5.0.dist-info")).unwrap();
+        fs::create_dir_all(sp.join("pillow-12.3.0.dist-info")).unwrap();
+        fs::create_dir_all(sp.join("django-5.2.18.dist-info")).unwrap();
+        fs::create_dir_all(sp.join("pillow_extra-1.0.dist-info")).unwrap();
+
+        purge_pillow(&sp);
+
+        assert!(!sp.join("PIL").exists(), "PIL package dir must be removed");
+        assert!(!sp.join("pillow.libs").exists(), "bundled libs must be removed");
+        assert!(!sp.join("Pillow-9.5.0.dist-info").exists());
+        assert!(!sp.join("pillow-12.3.0.dist-info").exists());
+        assert!(sp.join("django-5.2.18.dist-info").exists(), "other packages must stay");
+        assert!(sp.join("pillow_extra-1.0.dist-info").exists(), "unrelated packages must stay");
     }
 }
