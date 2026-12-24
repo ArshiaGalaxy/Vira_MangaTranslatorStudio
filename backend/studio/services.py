@@ -1435,18 +1435,24 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
             for k, b in _erase_blocks(p)
         }
 
-    todo = [(idx, p, img) for idx, (p, img) in enumerate(zip(pages, images))
-            if _page_regions(p) or mask_regions.get(p.page_number)]
-    if not todo:
-        ctx.log("nothing to erase — marking cleaned as original")
-        for idx, p, img in zip(range(len(pages)), pages, images):
-            _save_cleaned_page(project, p.page_number, img, {})
-        return
+    # Every page in scope must end up with a cleaned artifact so it counts as
+    # cleaned (and is included in Clean ZIP export), even when it has no
+    # blocks or brush marks to erase. Pages with nothing to erase are saved as
+    # cleaned = original instead of being skipped.
+    todo = [(idx, p, img) for idx, (p, img) in enumerate(zip(pages, images))]
 
     for n, (idx, p, img) in enumerate(todo):
         ctx.check_cancelled()
         block_regions = _page_regions(p)
         mark_regions = mask_regions.get(p.page_number, [])
+        regions = block_regions + mark_regions
+
+        if not regions:
+            ctx.log(f"Page {p.page_number}: nothing to erase — marking cleaned as original")
+            _save_cleaned_page(project, p.page_number, img, {})
+            ctx.progress(p_start + (p_end - p_start) * (n + 1) / len(todo),
+                         f"Cleaned {n + 1}/{len(todo)}")
+            continue
 
         def _fmt_region(r) -> str:
             tb = r.get("text_boxes") or []
@@ -1454,7 +1460,6 @@ def _inpaint_pages(ctx: JobContext, project: Project, config,
             origin = "bbox" if not first else f"poly@{list(first)}"
             return f"({r['x1']},{r['y1']},{r['x2']},{r['y2']})[{origin}]"
 
-        regions = block_regions + mark_regions
         sizes = ", ".join(_fmt_region(r) for r in regions[:6])
         more = f" +{len(regions) - 6} more" if len(regions) > 6 else ""
         ctx.log(f"Page {p.page_number}: inpainting {len(regions)} region(s) [{sizes}{more}]")

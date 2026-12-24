@@ -188,6 +188,48 @@ class CleanIncludeEmptyTests(TestCase):
         self.assertTrue(self._cleaned_path().exists())
 
 
+class CleanAllPagesTests(TestCase):
+    """Project-wide Clean marks every page cleaned, even no-op pages."""
+
+    def setUp(self):
+        self._media = tempfile.TemporaryDirectory()
+        self._override = override_settings(MEDIA_ROOT=self._media.name)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(self._media.cleanup)
+
+        self.project = Project.objects.create(
+            name="P", inpaint_config={"method": "color"})
+        pages_dir = (Path(self._media.name) / "projects"
+                     / str(self.project.id) / "pages")
+        pages_dir.mkdir(parents=True)
+        for number in (1, 2):
+            Page.objects.create(project=self.project, page_number=number,
+                                width=64, height=64)
+            Image.new("RGB", (64, 64), (250, 250, 250)).save(
+                pages_dir / f"page-{number}.jpg", format="JPEG")
+
+    def _cleaned_path(self, number):
+        return (Path(self._media.name) / "projects" / str(self.project.id)
+                / "cleaned" / f"page-{number}.jpg")
+
+    def test_pages_without_masks_are_marked_cleaned_too(self):
+        page = self.project.pages.get(page_number=1)
+        TextBlock.objects.create(
+            project=self.project, page=page, key="p1_dialog",
+            original_text="こんにちは", translation="سلام",
+            block_type="dialog", x1=5, y1=5, x2=45, y2=35, order=0)
+        job = Job.objects.create(project=self.project, kind=Job.Kind.CLEAN,
+                                 params={})
+        with patch("comic_translator.inpaint.inpaint_batch",
+                   side_effect=lambda image, regions, **kw: image):
+            result = services.run_clean(JobContext(job))
+
+        self.assertEqual(result["cleaned"], [1, 2])
+        self.assertTrue(self._cleaned_path(1).exists())
+        self.assertTrue(self._cleaned_path(2).exists())
+
+
 class BrushMarkPaddingTests(TestCase):
     """The brush erases what the user painted — plus a small fixed buffer.
 
